@@ -39,7 +39,7 @@ on:
   schedule:
     # Every hour, a few minutes past, because every cron on the hour on GitHub
     # queues behind every other one.
-    - cron: "23 * * * *"
+    - cron: "23 6,12,18 * * *"
 
 # Never two of these at once. The lease in render_jobs makes that safe rather
 # than merely tidy, but a second runner that can only skip every bout is a
