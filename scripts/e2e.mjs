@@ -42,6 +42,7 @@ import puppeteer from "puppeteer-core";
 import { RENDER_KEY_HEADER } from "../lib/auth.ts";
 import { chromeOrThrow } from "./chrome.mjs";
 import { devVars } from "./dev-vars.mjs";
+import { deniedCount } from "./denylist.mjs";
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -836,7 +837,7 @@ await step("the product pages load, with their pictures", async () => {
       const text = await textOf(visitor);
       if (!text.includes(product.name)) throw new Error(`${product.path} does not say ${product.name}`);
       // The examples are invented; the apps' real prospective clients must never show.
-      if (/scottish combat|crowne plaza|des clarke|vizeer|demetrious|bellahouston/.test(text)) {
+      if (deniedCount(text) > 0) {
         throw new Error(`${product.path} names a real prospective client`);
       }
       const media = await visitor.evaluate(async () => {

@@ -73,3 +73,6 @@ next-env.d.ts
 # 580KB of generated runtime declarations. env.d.ts declares the bindings by
 # hand instead; regenerate this only when debugging a binding type.
 cloudflare-env.d.ts
+
+# The plaintext list behind scripts/denylist.json. Never commit it.
+/denylist.local.txt

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { CLIPS } from "@/lib/clips";
 import { mastheadFor } from "@/lib/masthead";
 import { ALSO_FOR, PRODUCT_CTA, PRODUCTS, productStrings } from "@/lib/products";
+import { deniedCount } from "@/scripts/denylist.mjs";
 
 const ROOT = path.join(import.meta.dirname, "..");
 const PUBLIC = path.join(ROOT, "public");
@@ -22,17 +23,20 @@ const ALL = [
 describe("the product pages' examples", () => {
   /**
    * The apps were built for real prospective clients and seeded with their real
-   * events. None of it may reach a public page: the examples here are invented,
-   * and this is the list of what they must never be confused with.
+   * events. None of it may reach a public page: the examples here are invented.
+   * The names they must never be confused with are held as hashes in
+   * scripts/denylist.json, so this test does not publish them either; the
+   * repository-wide scan in scripts/denylist.test.mjs covers every other file.
    */
   it("never name a real prospective client, venue or person", () => {
-    const forbidden =
-      /scottish combat|crowne plaza|des clarke|scottishcombat|vizeer|demetrious|mighty mouse|machida|rodtang|paul craig|bearjew|carrillo|bellahouston/i;
-    for (const line of ALL) expect(line).not.toMatch(forbidden);
-    for (const page of PRODUCTS) {
-      const alt = readFileSync(path.join(ROOT, "app", page.path.slice(1), "opengraph-image.alt.txt"), "utf8");
-      expect(alt).not.toMatch(forbidden);
-    }
+    const surfaces = [
+      ...ALL,
+      ...PRODUCTS.flatMap((page) => [page.demo.label, page.demo.href, page.builtAs]),
+      ...PRODUCTS.map((page) => readFileSync(path.join(ROOT, "app", page.path.slice(1), "opengraph-image.alt.txt"), "utf8")),
+      // The words written straight into the component rather than through lib/products.ts.
+      readFileSync(path.join(ROOT, "components", "ProductPage.tsx"), "utf8"),
+    ];
+    for (const [i, text] of surfaces.entries()) expect(deniedCount(text), `surface ${i}`).toBe(0);
   });
 
   it("say the example is invented", () => {

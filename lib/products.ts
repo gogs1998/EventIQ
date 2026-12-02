@@ -15,8 +15,8 @@
  * invented seminar, with EventIQ's own generated portraits of invented people.
  * Mouthguards.pro is the one real name, as everywhere else on the site: the
  * owner's business and a real sponsor, carried exactly as EventIQ carries it.
- * The test refuses the real clients' names outright, so a later edit cannot
- * put one back by accident.
+ * The tests refuse the real clients' names, held only as hashes in
+ * scripts/denylist.json, so a later edit cannot put one back by accident.
  *
  * **Nothing here claims more than the apps do.** Every feature was read off
  * each app's README and roadmap; where something is planned rather than built
