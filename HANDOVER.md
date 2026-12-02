@@ -887,7 +887,7 @@ Nothing phoned home for the whole of this project's first life. The PBKDF2 produ
 - `$metadata.level = error` — everything this app has reported.
 - `event = createEvent`, and so on — one action, across every promoter.
 - `promoterId = pr_…` — one promoter's afternoon.
-- The **Invocations** view for status codes and CPU time, which is where a 500 that never reached our code shows up. That is what `invocation_logs` in the observability block buys.
+- **There is no Invocations view, on purpose.** `invocation_logs` is **off** in the observability block. Its one line per request records the whole URL, and a fighter's private link is `/f/<token>`, where the token is the entire authorisation — so every fighter who opened their link left a working copy of it in the dashboard for anybody with log access, for as long as logs are kept. The trade: a request that dies before the app's own code runs — a crash in the adapter, a bad binding at start-up, a runtime limit hit before `lib/log.ts` is reached — now leaves no Cloudflare trace at all, where it used to leave a status code and the CPU time. The app's structured logs still join every error the app sees to its route without the token in it, and `/api/health` with `uptime.yml` is what notices a Worker that answers nothing. If a 500 ever appears that nothing here logged, `npx wrangler tail eventiq --status error` while reproducing it shows the request, and that output stays on the terminal that ran it. Turning invocation logs back on is the wrong fix unless the token has first moved out of the path.
 
 From a terminal, `npx wrangler tail eventiq --format pretty` is the same stream and is the fastest way to watch a deploy. `--status error` narrows it.
 
