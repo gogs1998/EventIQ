@@ -37,6 +37,7 @@ import {
 } from "@/lib/renders";
 import { cutoutIssuesFrom, cutoutQualityFrom } from "@/lib/photo-quality";
 import { nextFreeSlug, sameAddress, slugify } from "@/lib/slug";
+import { webUrl } from "@/lib/web-url";
 import type { ShowListing } from "@/lib/shows";
 import type {
   AnalyticsKind,
@@ -142,7 +143,9 @@ function toSponsor(row: SponsorRow): Sponsor {
     // otherwise. Resolved here so the strip, the lockup and the tape all get the
     // same answer from the one place that reads the columns.
     mark: sponsorMark(row),
-    url: optional(row.url),
+    // Checked again on the way out, so a row written before the check on the
+    // way in cannot put a javascript: link on a programme.
+    url: webUrl(row.url) ?? undefined,
   };
 }
 

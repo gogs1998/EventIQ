@@ -960,6 +960,8 @@ export const ACTION_ERRORS = {
   bothCornersOneFighter: "A bout needs two different fighters.",
   fighterNeedsName: "A fighter needs a name. It carries their bout on the card and in the video.",
   sponsorNeedsName: "A sponsor needs a name.",
+  /** The link goes on every programme, so only a web address is taken. */
+  sponsorUrlNotWeb: "Enter the sponsor's website as an address such as https://example.com, or leave it blank.",
   /**
    * The emblem. Separate sentences for the same reason the fighter's photograph
    * has three: a different file and a smaller file are different things to go

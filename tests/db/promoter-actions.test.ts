@@ -407,6 +407,20 @@ describe("addSponsor", () => {
     const placements = await db.select().from(schema.eventSponsors);
     expect(placements.map((row) => row.position).sort()).toEqual([0, 1]);
   });
+  /** The link is an href on every public programme. */
+  it("takes only a web address for the link, and refuses a script", async () => {
+    const { db, show } = await twoPromoters();
+    await signInAs("pr_cage");
+
+    expect(
+      await addSponsor(show.slug, form({ name: "Mouthguards.pro", url: "javascript:alert(document.cookie)" })),
+    ).toEqual({ ok: false, error: ACTION_ERRORS.sponsorUrlNotWeb });
+    expect(await db.select().from(schema.sponsors)).toEqual([]);
+
+    await addSponsor(show.slug, form({ name: "Mouthguards.pro", url: "mouthguards.pro" }));
+    const [sponsor] = await db.select().from(schema.sponsors);
+    expect(sponsor.url).toBe("https://mouthguards.pro/");
+  });
 });
 
 describe("createEvent", () => {

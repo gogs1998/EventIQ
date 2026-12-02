@@ -10,6 +10,7 @@ import { ACTION_ERRORS } from "@/lib/copy";
 import { getDb, getMedia, type Db } from "@/lib/db";
 import { ownedEvent } from "@/lib/db/owned";
 import { requestRenderQuietly } from "@/lib/db/render-jobs";
+import { webUrl } from "@/lib/web-url";
 import { IMAGE_EXTENSION, sniffImageType } from "@/lib/image-type";
 import { logError } from "@/lib/log";
 
@@ -139,6 +140,9 @@ export async function addSponsor(slug: string, form: FormData): Promise<ActionRe
 
       const name = text(form, "name", 60);
       if (!name) return refuse(ACTION_ERRORS.sponsorNeedsName);
+      const typedUrl = text(form, "url", 200);
+      const url = webUrl(typedUrl);
+      if (typedUrl && !url) return refuse(ACTION_ERRORS.sponsorUrlNotWeb);
 
       const id = newId("sp");
       const mark = await storeSponsorMark(promoter.id, id, form.get("mark"));
@@ -171,7 +175,7 @@ export async function addSponsor(slug: string, form: FormData): Promise<ActionRe
           // assets-src/ is not in the repository, so for a sponsor a promoter adds
           // themselves this upload is the only artwork there will ever be.
           markKey: mark.key,
-          url: text(form, "url", 200) || null,
+          url,
           createdAt: Date.now(),
         }),
       ];
