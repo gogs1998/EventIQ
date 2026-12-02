@@ -281,7 +281,7 @@ credential that reads every promoter's cards, published or not.
 [HANDOVER section 6c](HANDOVER.md#6c-the-render-key-and-why-the-renderer-could-not-use-the-publish-check).
 
 ```bash
-# The runner's key. Unscoped, because the hourly job renders whatever is queued
+# The runner's key. Unscoped, because the scheduled job renders whatever is queued
 # and cannot know in advance whose show that will be. Printed once.
 npm run render-key -- mint --label "GitHub Actions" --remote
 
@@ -306,7 +306,7 @@ the new key is in place.
 **Where that stands: two of the four are done.** On 8 September 2026 an unscoped
 key was minted with `npm run render-key -- mint --label "GitHub Actions"
 --remote` and put in the `RENDER_KEY` repository secret. The workflow has not
-run green yet, because the hourly schedule and `workflow_dispatch` only exist on
+run green yet, because the schedule and `workflow_dispatch` only exist on
 the default branch and PR #1 is not merged — see
 [rendering from CI](#rendering-from-ci) — so the third step is waiting on that
 merge and the fourth is waiting on the third. Until then the Worker's own
@@ -548,9 +548,9 @@ and is allowed from anywhere; `--dry-run` reports what would be refused.
 
 The branch it names is `main` rather than the working branch, and that is a
 consequence of GitHub rather than a preference: **a scheduled or dispatched
-workflow only runs from the default branch.** `render.yml`'s hourly cron and
+workflow only runs from the default branch.** `render.yml`'s cron and
 `e2e-staging.yml`'s button both sit on a branch nothing has merged yet, so
-`gh workflow run render.yml` answers 404 and the hourly render has never fired.
+`gh workflow run render.yml` answers 404 and the scheduled render has never fired.
 Merging [PR #1](https://github.com/gogs1998/EventIQ/pull/1) into `main` is what
 starts them, and it is why the deploy and the automation should be reading the
 same branch.
@@ -950,7 +950,7 @@ exactly that one (`--template confirmed` for the clips), and an id the programme
 has nowhere to put — `walkout`, `social`, a named look like `confirmed-poster` —
 is a sample to a file that `--publish` refuses.
 
-**Expect a confirmed clip for every confirmed fighter on the first hourly run
+**Expect a confirmed clip for every confirmed fighter on the first scheduled run
 after deploying migration `0019`.** Nothing is backfilled: a clip with no job row
 reads as never made and `--stale` takes it. About 27 seconds a clip on a warm
 laptop. A promoter changing the look re-makes that show's clips, and only those.
@@ -978,7 +978,7 @@ the `-x264-params` are what actually write all three. `ffprobe` says which.
 ### Two runners cannot render the same bout
 
 Each bout is claimed with one statement that writes a fifteen-minute lease, so
-the hourly workflow and somebody running the script by hand cannot collide, and
+the scheduled workflow and somebody running the script by hand cannot collide, and
 a runner killed by a timeout releases its bouts by lapsing rather than by
 cleaning up. A bout gets two attempts before it stops being picked up on its
 own; the promoter's "Render again" button, or another `enqueueRender`, resets
@@ -1000,7 +1000,8 @@ over each other. The superseded object is deleted after the new one is in.
 ### Rendering from CI
 
 `.github/workflows/render.yml` runs `--stale --publish --remote` against
-`https://eventiq.win` every hour for every published show dated within the last
+`https://eventiq.win` hourly from 15:23 to 23:23 UTC and at 06:23 and 12:23 (cron
+`23 6,12,15-23 * * *`) for every published show dated within the last
 two days or later, and takes a `workflow_dispatch` (a slug, optionally some bout
 numbers) or a `repository_dispatch` of type `render`. It needs three repository
 secrets:
@@ -1014,10 +1015,10 @@ secrets:
 All three are set. GitHub only runs a scheduled or dispatched workflow from the
 **default branch**, so nothing fired until
 [PR #1](https://github.com/gogs1998/EventIQ/pull/1) was merged into `main`; it
-has run hourly and green since, which is what licenses
+has run on schedule and green since, which is what licenses
 `npx wrangler secret delete RENDER_KEY` on the Worker.
 
-It also takes an `environment` input — `production` or `staging`. The hourly run
+It also takes an `environment` input — `production` or `staging`. The scheduled run
 is always production, which is what a schedule is for; staging is something a
 person picks from the dispatch form while trying something out, and it needs
 `STAGING_URL` and `STAGING_RENDER_KEY` as well, because the render key belongs
@@ -1043,7 +1044,7 @@ discovering.
 
 What that secret should hold is **a key minted for the runner and nothing else**:
 `npm run render-key -- mint --label "GitHub Actions" --remote`, unscoped, because
-the hourly job renders whatever is queued and cannot know whose show that will
+the scheduled job renders whatever is queued and cannot know whose show that will
 be. Unscoped means it still reads every promoter's cards, published or not, so it
 is narrow in who holds it rather than in what it opens — and it can be revoked
 and replaced in two commands without touching the Worker or signing anybody out.
@@ -1286,9 +1287,9 @@ dispatched it. So every alert this project has arrives as a GitHub email:
 
 | Workflow | Runs | A failure means |
 | --- | --- | --- |
-| `uptime.yml` | every 15 minutes | `/api/health` or the showcase programme did not answer 200, or health reported D1 or R2 down |
+| `uptime.yml` | hourly, at 22 minutes past | `/api/health` or the showcase programme did not answer 200, or health reported D1 or R2 down |
 | `backup.yml` | 03:15 UTC nightly | no export, an upload that did not land, or a restore that came back without a show in it |
-| `render.yml` | hourly | a render or publish failed; the programme keeps playing the previous video or the live sequence |
+| `render.yml` | hourly 15:23–23:23 UTC, and 06:23 and 12:23 | a render or publish failed; the programme keeps playing the previous video or the live sequence |
 
 Two things to know. The emails go to a person, not a team — check *Settings →
 Notifications → Actions* on that account says "failed workflows only" and is not
@@ -1458,9 +1459,9 @@ once, before a promoter's card and a room full of spectators depend on it.
       this is the last of the four steps and the only one outstanding.
       [The invite backfill](#the-invite-backfill).
 - [ ] **Merge [PR #1](https://github.com/gogs1998/EventIQ/pull/1) into `main`,
-      then confirm the hourly render actually runs.** **Owner.** GitHub runs a
+      then confirm the scheduled render actually runs.** **Owner.** GitHub runs a
       scheduled or dispatched workflow from the default branch only, so until the
-      merge `gh workflow run render.yml` answers 404, the hourly cron has never
+      merge `gh workflow run render.yml` answers 404, the cron has never
       fired, and `e2e-staging.yml`'s button does not exist either. Confirm with a
       dispatch and a look at `render_jobs` rather than by assuming the cron.
 - [ ] **Then delete the legacy `RENDER_KEY` Worker secret** —
@@ -1489,7 +1490,7 @@ once, before a promoter's card and a room full of spectators depend on it.
         read a repository secret; that is the trade for the videos being made
         without a person.
 - [ ] **Decide whether an email is fast enough.** `uptime.yml` asks
-      `/api/health` and the showcase programme every fifteen minutes and a
+      `/api/health` and the showcase programme every hour and a
       failure emails the owner ([Alerts](#alerts)). That is external to
       Cloudflare, which is the property that matters — the PBKDF2 failure was
       live and invisible until a person tried to sign in. It is not a phone
@@ -1554,7 +1555,7 @@ What is still open, and who does it:
    in Settings → Branches.* The deploy now refuses a commit CI has not passed,
    but only a branch rule stops one landing on `main` in the first place.
 4. **Delete the legacy `RENDER_KEY` Worker secret.** *Owner.*
-   `npx wrangler secret delete RENDER_KEY`. The hourly render has run green on
+   `npx wrangler secret delete RENDER_KEY`. The scheduled render has run green on
    the runner's own minted key, which was the condition, so this retires the
    last credential that reads every promoter's cards without a row behind it.
 5. **Turn on "Always Use HTTPS", and add the `/e/*` cache rule.** *Owner, in the
@@ -1581,10 +1582,10 @@ What is still open, and who does it:
     first time either has run. `gh workflow run backup.yml --ref main`. See
     [Alerts](#alerts).
 
-Done since, and no longer on this list: PR #1 merged, so `render.yml`'s hourly
+Done since, and no longer on this list: PR #1 merged, so `render.yml`'s scheduled
 cron runs from `main` and has been rendering green; the nightly backup, restore
 rehearsal and thirty-day pruning are a workflow rather than a cron line nobody
-installed; and an uptime check runs every fifteen minutes.
+installed; and an uptime check runs every hour.
 
 Done on 8 September 2026: the API token rotated and
 narrowed to four account permissions with no zone row and no Pages; a backup

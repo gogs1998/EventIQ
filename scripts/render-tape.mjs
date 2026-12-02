@@ -1301,7 +1301,7 @@ async function main() {
 
   // A parked bout is a failure of this run as well as of its last one: the card
   // is in the render window and a video on it will not be made. Said loudly and
-  // in the exit code, so the hourly run goes red rather than green.
+  // in the exit code, so the scheduled run goes red rather than green.
   for (const line of parkedReport(parked, { actions: Boolean(process.env.GITHUB_ACTIONS) })) {
     console.error(line);
   }

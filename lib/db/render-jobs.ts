@@ -90,7 +90,7 @@ function boutInputs(card: LoadedCard): Record<number, Omit<RenderInputs, "templa
     if (!red || !blue) continue;
     // A bout that is off is not rendered. Leaving it out here is what makes that
     // true everywhere at once: enqueueRender only queues bouts it has a hash for,
-    // and the hourly --stale run compares against these, so neither can ask for a
+    // and the scheduled --stale run compares against these, so neither can ask for a
     // walkout video for a walkout that is not happening.
     if (bout.cancelled) continue;
 
@@ -229,7 +229,7 @@ async function loadQueueFingerprints(
  * put back in the queue only when the bout's fingerprint has moved away from
  * both the video it is playing and the request already on the row: a bout
  * whose video is current stays `done`, and one that has failed twice stays
- * parked rather than being retried every hour because somebody on another bout
+ * parked rather than being retried on every run because somebody on another bout
  * changed their nickname. It used to reset every row on the card to `queued`
  * whatever its hash said, and the runner takes any queued row, so one fighter's
  * edit re-rendered all thirty videos.
@@ -306,7 +306,7 @@ function upsert(
 ) {
   // Never disturb a runner that is part way through this bout. It will finish
   // and record what it made; if the inputs have moved on since it started, the
-  // hourly --stale run picks the bout up again, which is what that run is for.
+  // scheduled --stale run picks the bout up again, which is what that run is for.
   const free = or(isNull(schema.renderJobs.leaseUntil), lt(schema.renderJobs.leaseUntil, now));
   // `IS NOT` rather than `<>`, because a row that has never published has a
   // NULL hash, and `<>` against NULL is NULL rather than true.
@@ -373,7 +373,7 @@ export function moveBoutJobs(db: Db, eventId: string, from: number, to: number) 
  * A queue row is a request, not the change itself. If the request cannot be
  * written the saved change is still saved, so telling the person "that did not
  * save" would be untrue and would have them type it again. The failure goes to
- * the log and the hourly --stale run, which compares fingerprints rather than
+ * the log and the scheduled --stale run, which compares fingerprints rather than
  * queue rows, catches the bout up anyway.
  */
 export async function requestRenderQuietly(

@@ -1,4 +1,4 @@
-# Asks eventiq.win whether it is up, every fifteen minutes.
+# Asks eventiq.win whether it is up, every hour.
 #
 # Nothing else phones home. A 500 on show night used to stay a 500 until
 # somebody happened to open the programme, and the somebody was usually a
@@ -8,9 +8,9 @@
 #
 # **A failure here is the alert.** GitHub emails a failed scheduled run to the
 # person who last edited the cron line below. Two honest limits: GitHub's
-# scheduler runs late under load, so this is "within half an hour" rather than
-# "within fifteen minutes"; and it disables scheduled workflows on a public
-# repository after sixty days without a commit, with an email saying so.
+# scheduler runs late under load, so a failure is noticed within an hour or so
+# rather than at the moment it happens; and it disables scheduled workflows on
+# a public repository after sixty days without a commit, with an email saying so.
 #
 # No secrets. It reads two public pages, as a stranger would.
 name: Uptime

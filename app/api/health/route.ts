@@ -8,7 +8,7 @@ import { logError } from "@/lib/log";
  *
  * There was no way to find out that a binding had gone until somebody signed in
  * and hit it — HANDOVER section 20, and bug 16, which was a production 500 that
- * stayed invisible for a fortnight. An uptime checker calls this every minute,
+ * stayed invisible for a fortnight. An uptime checker calls this on a schedule,
  * so it is deliberately the cheapest pair of calls that prove anything: a
  * `select 1` that reads no table, and a one-object listing of the bucket.
  *

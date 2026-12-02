@@ -1,5 +1,5 @@
 /**
- * The shows the hourly render run should look at, out of `wrangler d1 execute
+ * The shows the scheduled render run should look at, out of `wrangler d1 execute
  * --json` on stdin, one slug per line on stdout.
  *
  *   npx wrangler d1 execute eventiq --remote --json --command "SELECT slug ..." \

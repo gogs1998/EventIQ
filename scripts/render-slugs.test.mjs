@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { slugsFrom } from "./render-slugs.mjs";
 
 /**
- * The hourly run's list of shows. Every failure here used to come out as an
+ * The scheduled run's list of shows. Every failure here used to come out as an
  * empty list, which the workflow reads as a quiet hour and reports green.
  */
 describe("slugsFrom", () => {

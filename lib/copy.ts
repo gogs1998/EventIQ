@@ -1041,7 +1041,7 @@ export const ACTION_ERRORS = {
  * sometimes does not work. All three of those are ordinary and none of them are
  * the promoter's doing, so none of these lines suggest they are, and none of
  * them promise when anything will be ready — the machine that makes these is a
- * laptop or an hourly job, and a promise about it is a promise somebody else has
+ * laptop or a scheduled job, and a promise about it is a promise somebody else has
  * to keep.
  *
  * The one thing every line has to get across is that a video already on the
@@ -1104,7 +1104,7 @@ export const RENDER_STATE_COPY = {
     note: "Nothing new is made for a bout that is off. Put the bout back on and it goes into the queue with the rest.",
   },
   /**
-   * Queued on a show that is not published yet. The hourly run renders
+   * Queued on a show that is not published yet. The scheduled run renders
    * published shows only, so "Waiting its turn" on a draft was a turn that
    * never came: the row sat queued until the show went out, with nothing on
    * the dashboard to say why.

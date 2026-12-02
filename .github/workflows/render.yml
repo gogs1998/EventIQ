@@ -11,7 +11,7 @@
 # twice, and a run killed by a timeout releases its bouts by lapsing rather than
 # by tidying up.
 #
-# The hourly run is always production, which is what a schedule is for. Staging
+# The scheduled run is always production, which is what a schedule is for. Staging
 # is something a person asks for by hand, and it needs its own STAGING_URL and
 # STAGING_RENDER_KEY secrets — the render key is per Worker, so production's
 # opens nothing there.
@@ -37,9 +37,13 @@ on:
   repository_dispatch:
     types: [render]
   schedule:
-    # Every hour, a few minutes past, because every cron on the hour on GitHub
-    # queues behind every other one.
-    - cron: "23 6,12,18 * * *"
+    # Hourly from 15:23 to 23:23 UTC, when shows are on and fighters are
+    # sending their details in on the day, and at 06:23 and 12:23 otherwise:
+    # eleven runs a day. Three a day left a fighter who sent a photograph at
+    # seven on show night without a video until the next morning; every hour
+    # round the clock was mostly idle runs and their noise. A few minutes past,
+    # because every cron on the hour on GitHub queues behind every other one.
+    - cron: "23 6,12,15-23 * * *"
 
 # Never two of these at once. The lease in render_jobs makes that safe rather
 # than merely tidy, but a second runner that can only skip every bout is a
@@ -62,7 +66,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       # Production unless somebody asks for the other one. The schedule never
-      # does: an hourly run exists to keep the live cards' videos current, and a
+      # does: a scheduled run exists to keep the live cards' videos current, and a
       # staging render is something a person starts while trying something out.
       ENVIRONMENT: ${{ github.event.inputs.environment || github.event.client_payload.environment || 'production' }}
       # A render writes to whichever database and bucket --env names, and reads

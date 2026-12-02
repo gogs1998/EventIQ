@@ -13,7 +13,7 @@
  * opens.
  *
  * **A key minted without --promoter reaches every promoter.** That is the
- * runner's key and it has to be, because the hourly workflow renders whatever is
+ * runner's key and it has to be, because the scheduled workflow renders whatever is
  * queued and does not know whose show it will be. Anything held by a person, or
  * by a machine doing one promoter's shows, wants --promoter.
  *
