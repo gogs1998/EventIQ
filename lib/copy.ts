@@ -1199,6 +1199,12 @@ export const LOGIN_COPY = {
    * held to the tone rules.
    */
   lead: "Your card, your chase list and your sponsor sheet.",
+  /**
+   * What a search result or a shared link says about this page. It inherited
+   * the homepage's pitch, which described a different page to somebody who
+   * had come to sign in.
+   */
+  description: "Sign in to manage your shows on EventIQ: the running order, the fighters' profiles and the sponsors.",
   slugLabel: "Promoter",
   slugHint: "The short name you were given when your account was set up.",
   slugPlaceholder: "your-promotion",

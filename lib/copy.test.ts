@@ -887,6 +887,11 @@ describe("the sign-in copy", () => {
     expect(LOGIN_COPY.lead).toMatch(/chase list/i);
     expect(LOGIN_COPY.lead).not.toMatch(/!|best|easy|simply|just\b/i);
   });
+
+  it("describes the sign-in page to a search result, not the pitch", () => {
+    expect(LOGIN_COPY.description).toMatch(/sign in/i);
+    expect(LOGIN_COPY.description).not.toMatch(/!|free|best|easy/i);
+  });
 });
 
 describe("boutsOffLabel", () => {
