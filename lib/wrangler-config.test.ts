@@ -44,13 +44,26 @@ const SOURCE = readFileSync("wrangler.jsonc", "utf8");
 
 type Config = {
   vars: Record<string, string>;
-  ratelimits: { name: string }[];
-  env: Record<string, { vars: Record<string, string>; ratelimits: { name: string }[] }>;
+  ratelimits: { name: string; namespace_id: string }[];
+  env: Record<string, { vars: Record<string, string>; ratelimits: { name: string; namespace_id: string }[] }>;
 };
 
 const config = JSON.parse(stripComments(SOURCE)) as Config;
 
 describe("wrangler.jsonc", () => {
+  /**
+   * A rate-limit namespace id belongs to the account, so two environments
+   * naming the same one share counters, and a suite run against staging spends
+   * production's callers' allowances.
+   */
+  it("gives every environment rate-limit namespaces of its own", () => {
+    const ids = [config.ratelimits, ...Object.values(config.env).map((env) => env.ratelimits)].flatMap((list) =>
+      list.map((limit) => limit.namespace_id),
+    );
+    expect(ids.length).toBeGreaterThan(3);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it("has no repeated key at any level, because only the last one would deploy", () => {
     expect(duplicateKeys(SOURCE)).toEqual([]);
   });

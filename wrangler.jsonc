@@ -78,7 +78,9 @@
       // Bounds /api/import-record, which takes no token by design. Counted at
       // the edge rather than in D1, because a counter in the database would
       // answer an unauthenticated flood with a write per request. The namespace
-      // id is local to this Worker and needs no provisioning.
+      // id needs no provisioning, but it is the account's rather than this
+      // Worker's: two Workers naming one id share its counters, which is why
+      // staging has its own below.
       "name": "IMPORT_LOOKUPS",
       "namespace_id": "1001",
       "simple": {
@@ -87,9 +89,9 @@
       }
     },
     {
-      // Bounds guessing at the promoter's password. This counts callers; the
-      // per-account lockout in lib/lockout.ts is what covers a guess spread
-      // across a lot of them.
+      // Bounds guessing at the promoter's password. This counts callers per
+      // minute; the lockout in lib/lockout.ts counts wrong passwords per account
+      // and address over fifteen.
       "name": "LOGIN_ATTEMPTS",
       "namespace_id": "1002",
       "simple": {
@@ -177,10 +179,13 @@
           "bucket_name": "eventiq-media-staging"
         }
       ],
+      // Their own namespaces. A namespace id is the account's, not the Worker's,
+      // so staging on 1001-1003 shared production's counters, and a suite run
+      // against staging counted against the callers of eventiq.win.
       "ratelimits": [
         {
           "name": "IMPORT_LOOKUPS",
-          "namespace_id": "1001",
+          "namespace_id": "1011",
           "simple": {
             "limit": 10,
             "period": 60
@@ -188,7 +193,7 @@
         },
         {
           "name": "LOGIN_ATTEMPTS",
-          "namespace_id": "1002",
+          "namespace_id": "1012",
           "simple": {
             "limit": 10,
             "period": 60
@@ -196,7 +201,7 @@
         },
         {
           "name": "TRACK_WRITES",
-          "namespace_id": "1003",
+          "namespace_id": "1013",
           "simple": {
             "limit": 60,
             "period": 60
