@@ -11,7 +11,8 @@ secret in place before anything is uploaded.
 > custom domain attached. Every step below has been run against the real
 > account except where it says otherwise, and the whole product has been walked
 > end to end in production with
-> `npm run e2e -- --base https://eventiq.win` (28 steps, all passing).
+> `npm run e2e -- --base https://eventiq.win` (28 steps at the time, all passing;
+> the suite is 34 steps now).
 >
 > **Before a real promoter's card goes on here, work through
 > [Before the first real show](#before-the-first-real-show).** It is the list of
