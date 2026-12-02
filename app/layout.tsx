@@ -56,7 +56,7 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
-      lang="en"
+      lang="en-GB"
       className={`${anton.variable} ${oswald.variable} ${robotoMono.variable} h-full antialiased`}
     >
       <body className="bg-ink text-chalk min-h-full flex flex-col overflow-x-hidden">
