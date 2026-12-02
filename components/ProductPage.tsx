@@ -17,19 +17,9 @@ export function ProductPageView({ page }: { page: ProductPage }) {
       {/* ------------------------------------------------------------ hero */}
       <section className="relative">
         <div className="mx-auto grid max-w-5xl lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)] lg:items-center lg:gap-12 lg:px-5 lg:py-16">
-          <figure className="relative mx-auto w-full max-w-[260px] px-0 pt-8 sm:max-w-[300px] lg:order-2 lg:max-w-none lg:pt-0">
-            <div className="border-hairline relative aspect-[9/16] w-full overflow-hidden bg-ink-2 border">
-              <ClipLoop
-                src={`/clips/${page.hero.clip.clip}`}
-                poster={page.hero.clip.poster}
-                label={page.hero.clip.caption}
-                className="absolute inset-0 h-full w-full object-cover"
-              />
-            </div>
-            <figcaption className="label text-ash-dim mt-3">{page.hero.clip.caption}</figcaption>
-          </figure>
-
-          <div className="relative z-10 px-5 pb-12 pt-8 lg:order-1 lg:px-0 lg:pb-0 lg:pt-0">
+          {/* The words first, at every width. With the clip first a phone's whole
+              first screen was video, and the headline and the way in were below it. */}
+          <div className="relative z-10 px-5 pb-8 pt-8 lg:px-0 lg:pb-0 lg:pt-0">
             <p className="bg-gold text-ink inline-block px-2.5 py-1 font-mono text-[0.7rem] font-semibold uppercase tracking-[0.18em]">
               {page.hero.badge}
             </p>
@@ -63,6 +53,18 @@ export function ProductPageView({ page }: { page: ProductPage }) {
               </a>
             </div>
           </div>
+
+          <figure className="relative mx-auto w-full max-w-[260px] px-0 pb-12 sm:max-w-[300px] lg:max-w-none lg:pb-0">
+            <div className="border-hairline relative aspect-[9/16] w-full overflow-hidden bg-ink-2 border">
+              <ClipLoop
+                src={`/clips/${page.hero.clip.clip}`}
+                poster={page.hero.clip.poster}
+                label={page.hero.clip.caption}
+                className="absolute inset-0 h-full w-full object-cover"
+              />
+            </div>
+            <figcaption className="label text-ash-dim mt-3">{page.hero.clip.caption}</figcaption>
+          </figure>
         </div>
       </section>
 
