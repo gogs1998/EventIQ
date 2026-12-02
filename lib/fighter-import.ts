@@ -261,23 +261,39 @@ export type ImportOutcome =
  * fighter's own instruction, at human rate is a far more defensible posture than
  * bulk crawling, and it is worth keeping it that way deliberately.
  *
- * `slug` is the show the fighter is on. It is not a credential and is not
- * treated as one — this endpoint takes none, by design — it is only what the
- * hourly ceiling is counted against, so one show's thirty fighters cannot use up
- * another show's allowance. A caller who names somebody else's show is choosing
- * which bounded allowance to spend, which is not worth anything to them.
+ * `via` is the questionnaire's own server action, bound to the fighter's
+ * invite, which counts the lookup against that fighter's show. It used to send
+ * the show's slug to the open endpoint instead, and a slug is public, so anybody
+ * could spend a card's hourly allowance by naming it. Without `via` — the
+ * promoter's preview — the open endpoint counts against the signed-in promoter.
  *
  * The promoter's own paste box does not come through here at all: it goes to a
  * server action with their session on it, and is counted against them.
  */
-export async function lookupTape(input: string, slug?: string): Promise<ImportOutcome> {
+export async function lookupTape(
+  input: string,
+  via?: (url: string) => Promise<ImportOutcome>,
+): Promise<ImportOutcome> {
   const ref = parseProfileUrl(input);
   if (!ref) return { ok: false, kind: "not-a-profile" };
+
+  if (via) {
+    try {
+      return await via(ref.url);
+    } catch {
+      return {
+        ok: false,
+        kind: "unreadable",
+        source: ref.source,
+        reason: "Something went wrong looking that up. Try again, or fill the boxes in below.",
+      };
+    }
+  }
 
   const response = await fetch("/api/import-record", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ url: ref.url, slug }),
+    body: JSON.stringify({ url: ref.url }),
   });
 
   // A refusal on grounds of rate carries its own message and its own status, so

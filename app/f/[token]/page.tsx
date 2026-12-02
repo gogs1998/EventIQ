@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { markOpened, saveDraft, submitProfile, uploadPhoto } from "@/app/f/[token]/actions";
+import { lookupRecord, markOpened, saveDraft, submitProfile, uploadPhoto } from "@/app/f/[token]/actions";
 import { removeMyDetails } from "@/app/f/[token]/consent-actions";
 import {
   approveStylisedPortrait,
@@ -100,6 +100,7 @@ export default async function FighterFormPage({ params }: PageProps<"/f/[token]"
       }}
       returning={previous ? { previousShow: previous.name } : undefined}
       remove={removeMyDetails.bind(null, token)}
+      lookup={lookupRecord.bind(null, token)}
       stylised={
         offersStylised
           ? {

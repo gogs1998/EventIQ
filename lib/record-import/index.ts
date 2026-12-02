@@ -76,20 +76,19 @@ export function eventScope(eventId: string): string {
 export const UNATTRIBUTED_SCOPE = "unattributed";
 
 /**
- * The allowance an open lookup is counted against, from the show it named.
+ * The allowance an open lookup is counted against: the signed-in promoter's
+ * where there is one, the shared unattributed one otherwise.
  *
- * Only a published show gets one of its own. The open endpoint takes a slug
- * from anybody, and a slug is a promoter's own show name: counting against a
- * draft by name let a stranger spend that draft's hour and, by watching when
- * "too many" came back, learn that a show of that name existed before anyone
- * had published it. A published show is on a public page already, so naming it
- * tells nobody anything; everything else shares the unattributed allowance,
- * exactly as an unknown slug does.
+ * It used to be the show the caller named, by slug, in the request body. A slug
+ * is on every public programme, so anybody could name a published show and spend
+ * its hour, leaving that card's fighters with "too many lookups" on the evening
+ * they were filling the form in. The scope now comes from something the caller
+ * has to hold: a session here, or the fighter's invite token in the
+ * questionnaire's own server action (`lookupRecord`), which counts against the
+ * show that invite is for.
  */
-export function openLookupScope(
-  event: { id: string; published: boolean } | null | undefined,
-): string {
-  return event?.published ? eventScope(event.id) : UNATTRIBUTED_SCOPE;
+export function openLookupScope(promoterId: string | null | undefined): string {
+  return promoterId ? promoterScope(promoterId) : UNATTRIBUTED_SCOPE;
 }
 
 /**

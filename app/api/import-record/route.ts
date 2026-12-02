@@ -1,10 +1,12 @@
 import { getDb } from "@/lib/db";
-import { eventVisibility } from "@/lib/db/queries";
 import { TOO_MANY_LOOKUPS, importRecord, openLookupScope } from "@/lib/record-import";
 import { withinImportLimit } from "@/lib/rate-limit";
+import { currentPromoter } from "@/lib/session";
 
 /**
- * Fetches and parses the one URL a fighter pasted.
+ * Fetches and parses one record page. The fighter's questionnaire no longer
+ * comes here (it has `lookupRecord`, bound to the invite); this is the promoter's
+ * preview and anybody else.
  *
  * Open without a token on purpose. It reads nothing and writes nothing except a
  * cache row, and putting it behind an invite would stop a promoter using the
@@ -24,9 +26,8 @@ export async function POST(request: Request) {
   }
 
   let url: unknown;
-  let slug: unknown;
   try {
-    ({ url, slug } = (await request.json()) as { url?: unknown; slug?: unknown });
+    ({ url } = (await request.json()) as { url?: unknown });
   } catch {
     return Response.json({ ok: false, kind: "not-a-profile" });
   }
@@ -37,12 +38,11 @@ export async function POST(request: Request) {
 
   const db = await getDb();
 
-  // Which allowance this lookup is counted against. The show a fighter is on,
-  // where they named a published one, so one card's thirty fighters cannot use
-  // up another card's hour. It is not a credential and grants nothing, and a
-  // draft is treated as a slug nobody recognises (openLookupScope says why).
-  const event = typeof slug === "string" && slug ? await eventVisibility(db, slug) : null;
-  const scope = openLookupScope(event);
+  // Which allowance this lookup is counted against: never anything the body
+  // says, because a show's slug is public and naming one let a stranger spend
+  // that card's hour (openLookupScope). A fighter's lookup does not come here;
+  // it is a server action bound to their invite.
+  const scope = openLookupScope((await currentPromoter())?.id);
 
   const outcome = await importRecord(db, url, scope);
   return Response.json(outcome);

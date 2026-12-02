@@ -12,6 +12,7 @@ import {
   UNATTRIBUTED_SCOPE,
   eventScope,
   openLookupScope,
+  promoterScope,
   withinFetchBudget,
 } from "@/lib/record-import";
 
@@ -131,13 +132,20 @@ describe("the hourly fetch budget", () => {
   });
 });
 
+/**
+ * The open endpoint's scope comes from a session or from nothing, never from a
+ * slug in the body: a slug is public, and naming one used to spend that card's
+ * hour. A fighter's lookup is counted against their show through their invite.
+ */
 describe("openLookupScope", () => {
-  it("gives a published show an allowance of its own", () => {
-    expect(openLookupScope({ id: "ev_1", published: true })).toBe(eventScope("ev_1"));
+  it("counts a signed-in promoter against their own allowance", () => {
+    expect(openLookupScope("pr_cage")).toBe(promoterScope("pr_cage"));
   });
 
-  it("treats a draft exactly as a slug nobody recognises", () => {
-    expect(openLookupScope({ id: "ev_1", published: false })).toBe(UNATTRIBUTED_SCOPE);
+  it("puts everybody else in the shared allowance, which no show depends on", () => {
     expect(openLookupScope(null)).toBe(UNATTRIBUTED_SCOPE);
+    expect(openLookupScope(undefined)).toBe(UNATTRIBUTED_SCOPE);
+    expect(openLookupScope("")).toBe(UNATTRIBUTED_SCOPE);
+    expect(UNATTRIBUTED_SCOPE).not.toBe(eventScope("ev_1"));
   });
 });

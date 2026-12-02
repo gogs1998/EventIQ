@@ -118,7 +118,12 @@ async function within(name: Limiter, key: string): Promise<boolean> {
 
 /** True while this caller is inside their allowance. */
 export async function withinImportLimit(request: Request): Promise<boolean> {
-  return within("IMPORT_LOOKUPS", callerKey(request.headers));
+  return withinImportLimitFrom(request.headers);
+}
+
+/** The same allowance, for the fighter's lookup, which is a server action with headers and no Request. */
+export async function withinImportLimitFrom(headers: HeaderReader): Promise<boolean> {
+  return within("IMPORT_LOOKUPS", callerKey(headers));
 }
 
 /**

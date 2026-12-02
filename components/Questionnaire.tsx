@@ -94,6 +94,11 @@ export type QuestionnaireProps = {
   /** Withdrawing it. Its own action file, because it is the other half of consent. */
   remove?: () => Promise<ActionResult>;
   /**
+   * The record lookup, bound to the invite so it is counted against this
+   * fighter's show. Absent in a preview, which uses the open endpoint.
+   */
+  lookup?: (url: string) => Promise<ImportOutcome>;
+  /**
    * The opt-in stylised portrait, where a deployment offers one. Absent means
    * the control is not drawn at all, rather than drawn and always refusing.
    */
@@ -291,6 +296,7 @@ export function Questionnaire({
   consent,
   returning,
   remove,
+  lookup,
   stylised,
   tidy,
 }: QuestionnaireProps) {
@@ -451,9 +457,9 @@ export function Questionnaire({
 
   const runImport = async () => {
     setImportStatus("loading");
-    // The show goes with it so the importer's hourly ceiling is counted per
-    // card. It is not a credential: this endpoint takes none, deliberately.
-    const outcome = await lookupTape(importUrl, card.event.slug);
+    // Through the invite where there is one, so the importer's hourly ceiling
+    // is counted against this card and nobody else can spend it.
+    const outcome = await lookupTape(importUrl, lookup);
     setImportOutcome(outcome);
 
     if (!outcome.ok) {

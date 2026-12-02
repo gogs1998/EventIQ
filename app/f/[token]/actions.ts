@@ -15,6 +15,9 @@ import { INVITE_TTL_MS, digestToken } from "@/lib/invite-token";
 import { requestRenderQuietly } from "@/lib/db/render-jobs";
 import { IMAGE_EXTENSION, sniffImageType } from "@/lib/image-type";
 import { logError } from "@/lib/log";
+import { withinImportLimitFrom } from "@/lib/rate-limit";
+import { type ImportOutcome } from "@/lib/fighter-import";
+import { TOO_MANY_LOOKUPS, eventScope, importRecord } from "@/lib/record-import";
 import { CLEARED_WITH_PHOTO, cutoutSurvives, ownMediaKeyOf, photoToKeep } from "@/lib/portrait";
 import {
   allowedSponsorIds,
@@ -283,6 +286,23 @@ export async function markOpened(token: string): Promise<ActionResult> {
       );
     return DONE;
   });
+}
+
+/**
+ * Reads the record page a fighter pasted, counted against their own show.
+ *
+ * The open endpoint used to take the show's slug from the body to decide whose
+ * hourly allowance a lookup spent, and a slug is printed on every programme, so
+ * anybody could exhaust a card's allowance by naming it. Here the show comes
+ * from the invite, which only the fighter holds. A dead or made-up token is
+ * answered as a page that could not be read rather than as a refusal, so this is
+ * no way to test tokens; the per-address limit is the same as the endpoint's.
+ */
+export async function lookupRecord(token: string, url: string): Promise<ImportOutcome> {
+  if (!(await withinImportLimitFrom(await headers()))) return TOO_MANY_LOOKUPS;
+  const found = await inviteFor(token);
+  if (!found.ok) return { ok: false, kind: "not-a-profile" };
+  return importRecord(found.db, String(url), eventScope(found.row.event.id));
 }
 
 const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
