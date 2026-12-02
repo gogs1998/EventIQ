@@ -1,3 +1,5 @@
+import { fromBase64Url, toBase64Url } from "@/lib/auth";
+
 /**
  * The credential a programme presents to be counted.
  *
@@ -58,18 +60,6 @@ export type TrackSession = {
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function fromBase64Url(text: string): Uint8Array {
-  const padded = text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4);
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-}
 
 async function key(secret: string): Promise<CryptoKey> {
   // Derived rather than SESSION_SECRET itself, so nothing signed here can ever
