@@ -51,8 +51,12 @@ export type ProductPage = {
   /** The app it was built as, shown once as a subtitle. */
   builtAs: string;
   meta: { title: string; description: string; ogAlt: string };
-  /** The invented example, running for real on the product's own site. */
-  demo: { href: string; label: string };
+  /**
+   * The invented example, running for real on the product's own site. It is
+   * another host, so the button carries an arrow and the note under it says
+   * where it goes and that the example is invented, before anybody taps.
+   */
+  demo: { href: string; label: string; note: string };
   hero: {
     badge: string;
     headline: string;
@@ -96,6 +100,7 @@ export const AWARDS: ProductPage = {
   demo: {
     href: "https://awards.eventiq.win/e/north-coast-combat-awards-2027",
     label: "See the live demo",
+    note: "Opens awards.eventiq.win, running on an invented awards night.",
   },
   path: "/awards",
   name: "EventIQ Awards",
@@ -284,6 +289,7 @@ export const SEMINARS: ProductPage = {
   demo: {
     href: "https://seminars.eventiq.win/s/wolf-wolski-dundee",
     label: "See the live demo",
+    note: "Opens seminars.eventiq.win, running on an invented seminar.",
   },
   path: "/seminars",
   name: "EventIQ Seminars",
@@ -458,6 +464,8 @@ export function productStrings(page: ProductPage): string[] {
   const screens = [...page.features.screens, ...(page.sponsors.screen ? [page.sponsors.screen] : [])];
   return [
     page.name,
+    page.demo.label,
+    page.demo.note,
     page.meta.title,
     page.meta.description,
     page.meta.ogAlt,

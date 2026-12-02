@@ -145,8 +145,12 @@ export const HERO = {
     "bout gets a video of its own.",
   /** The price as a badge. The sentence that says it in full sits further down. */
   free: "Free for promoters",
-  /** To the showcase card, which is a published programme anybody can open. */
-  live: "See a live programme",
+  /**
+   * To the showcase card, which is a published programme anybody can open. The
+   * same words as the product pages' button, without their arrow, because this
+   * one stays on this site.
+   */
+  live: "See the live demo",
   /** With no showcase there is no programme to open, so it points at the reel. */
   watch: "Watch how it works",
   /** What the loop is, for a screen reader and as the caption beside it. */

@@ -38,6 +38,7 @@ export function ProductPageView({ page }: { page: ProductPage }) {
                 className="bg-red-corner hover:bg-red-corner-hot display text-chalk col-span-2 px-3 py-3.5 text-center text-base transition-colors sm:px-5 sm:text-lg"
               >
                 {page.demo.label}
+                <span aria-hidden="true"> ↗</span>
               </a>
               <a
                 href="#how-it-works"
@@ -52,6 +53,7 @@ export function ProductPageView({ page }: { page: ProductPage }) {
                 {PRODUCT_CTA.label}
               </a>
             </div>
+            <p className="text-ash-dim mt-3 text-xs leading-relaxed">{page.demo.note}</p>
           </div>
 
           <figure className="relative mx-auto w-full max-w-[260px] px-0 pb-12 sm:max-w-[300px] lg:max-w-none lg:pb-0">
