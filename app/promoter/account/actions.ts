@@ -12,9 +12,8 @@ import {
 } from "@/lib/auth";
 import { ACCOUNT_COPY, ACTION_ERRORS } from "@/lib/copy";
 import { getDb } from "@/lib/db";
-import { NO_FAILURES } from "@/lib/lockout";
 import { withinLoginLimit } from "@/lib/rate-limit";
-import { countAttempt, currentPromoter, signIn } from "@/lib/session";
+import { clearLoginFailures, countAttempt, currentPromoter, loginBucketFor, signIn } from "@/lib/session";
 
 /**
  * The promoter changing their own password.
@@ -58,7 +57,8 @@ export async function changePassword(
     async () => {
       const promoter = await currentPromoter();
       if (!promoter) return refuse(ACTION_ERRORS.signedOut);
-      if (!(await withinLoginLimit(await headers()))) return refuse(ACCOUNT_COPY.tooMany);
+      const h = await headers();
+      if (!(await withinLoginLimit(h))) return refuse(ACCOUNT_COPY.tooMany);
 
       const current = String(form.get("current") ?? "");
       const next = String(form.get("next") ?? "");
@@ -76,7 +76,7 @@ export async function changePassword(
       const db = await getDb();
       // Counted before it is checked, in one statement, for the reason the
       // login form does it that way (lib/session.ts).
-      const allowed = await countAttempt(db, promoter.id, Date.now());
+      const allowed = await countAttempt(db, promoter.id, await loginBucketFor(h), Date.now());
       const [matches, passwordHash] = await Promise.all([
         verifyPassword(current, (allowed && promoter.passwordHash) || ABSENT_PROMOTER_HASH),
         hashPassword(next),
@@ -86,11 +86,11 @@ export async function changePassword(
       const sessionVersion = promoter.sessionVersion + 1;
       await db
         .update(schema.promoters)
-        // Any lockout counted against the account goes too. Somebody who has just
-        // proved the current password and set a new one should not find the door
-        // shut behind them by a stranger's guessing.
-        .set({ passwordHash, sessionVersion, ...NO_FAILURES })
+        .set({ passwordHash, sessionVersion })
         .where(eq(schema.promoters.id, promoter.id));
+      // Every count against the account goes too: guesses at the old password
+      // say nothing about the new one.
+      await clearLoginFailures(db, promoter.id);
 
       await signIn(promoter.id, sessionVersion);
       return done({ message: ACCOUNT_COPY.changed });

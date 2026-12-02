@@ -1,14 +1,14 @@
-import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { and, eq } from "drizzle-orm";
+import { beforeAll, describe, expect, it } from "vitest";
 import * as schema from "@/db/schema";
 import { changePassword } from "@/app/promoter/account/actions";
 import { setPasswordFromReset } from "@/app/promoter/reset/[token]/actions";
 import { digestToken, hashPassword } from "@/lib/auth";
 import { ACCOUNT_COPY, RESET_COPY } from "@/lib/copy";
-import { LOCKOUT_ATTEMPTS } from "@/lib/lockout";
+import { LOCKOUT_ATTEMPTS, loginBucket } from "@/lib/lockout";
 import { attemptLogin } from "@/lib/session";
 import { plantPromoters } from "./fixtures";
-import { signInAs, testDatabase } from "./harness";
+import { TEST_SESSION_SECRET, signInAs, testDatabase } from "./harness";
 
 /**
  * The lockout against a real database, because the thing that was wrong with it
@@ -28,46 +28,80 @@ async function promoter() {
   return db;
 }
 
-async function failures() {
+/** Two address buckets, as `loginBucket` would name them. Opaque strings here. */
+const ATTACKER = "bucket-attacker";
+const PROMOTER = "bucket-promoter";
+
+async function failures(bucket: string) {
   const [row] = await platform()
-    .db.select({ failedLogins: schema.promoters.failedLogins })
-    .from(schema.promoters)
-    .where(eq(schema.promoters.id, "pr_cage"));
-  return row.failedLogins;
+    .db.select({ failedLogins: schema.loginFailures.failedLogins })
+    .from(schema.loginFailures)
+    .where(and(eq(schema.loginFailures.promoterId, "pr_cage"), eq(schema.loginFailures.bucket, bucket)));
+  return row?.failedLogins ?? 0;
+}
+
+async function lock(bucket: string, firstFailedLoginAt = Date.now()) {
+  await platform()
+    .db.insert(schema.loginFailures)
+    .values({ promoterId: "pr_cage", bucket, failedLogins: LOCKOUT_ATTEMPTS, firstFailedLoginAt });
 }
 
 describe("attemptLogin", () => {
-  it("lets the right password in and leaves nothing counted against the account", async () => {
+  it("lets the right password in and leaves nothing counted against that address", async () => {
     const db = await promoter();
-    expect((await attemptLogin(db, "pr_cage", "wrong")).ok).toBe(false);
-    expect(await failures()).toBe(1);
-    expect((await attemptLogin(db, "pr_cage", PASSWORD)).ok).toBe(true);
-    expect(await failures()).toBe(0);
+    expect((await attemptLogin(db, "pr_cage", "wrong", PROMOTER)).ok).toBe(false);
+    expect(await failures(PROMOTER)).toBe(1);
+    expect((await attemptLogin(db, "pr_cage", PASSWORD, PROMOTER)).ok).toBe(true);
+    expect(await failures(PROMOTER)).toBe(0);
   });
 
-  it("checks no more passwords than the lockout allows, however many arrive at once", async () => {
+  it("checks no more passwords from one address than the lockout allows, however many arrive at once", async () => {
     const db = await promoter();
     const results = await Promise.all(
-      Array.from({ length: LOCKOUT_ATTEMPTS + 6 }, () => attemptLogin(db, "pr_cage", "wrong")),
+      Array.from({ length: LOCKOUT_ATTEMPTS + 6 }, () => attemptLogin(db, "pr_cage", "wrong", ATTACKER)),
     );
     expect(results.every((result) => !result.ok)).toBe(true);
-    expect(await failures()).toBe(LOCKOUT_ATTEMPTS);
-    // Locked: the right password is refused too, until the window closes.
-    expect((await attemptLogin(db, "pr_cage", PASSWORD)).ok).toBe(false);
-    expect(await failures()).toBe(LOCKOUT_ATTEMPTS);
+    expect(await failures(ATTACKER)).toBe(LOCKOUT_ATTEMPTS);
+    // Locked: from that address the right password is refused too, until the window closes.
+    expect((await attemptLogin(db, "pr_cage", PASSWORD, ATTACKER)).ok).toBe(false);
+    expect(await failures(ATTACKER)).toBe(LOCKOUT_ATTEMPTS);
   });
 
-  it("opens again once the window has closed", async () => {
+  /**
+   * The slug is in the public docs. A count per account let anybody keep the
+   * promoter out of their own dashboard with ten guesses every fifteen minutes.
+   */
+  it("locks the guessing address out and lets the promoter in from another", async () => {
     const db = await promoter();
-    await db
-      .update(schema.promoters)
-      .set({ failedLogins: LOCKOUT_ATTEMPTS, firstFailedLoginAt: Date.now() - 16 * 60 * 1000 })
-      .where(eq(schema.promoters.id, "pr_cage"));
-    expect((await attemptLogin(db, "pr_cage", PASSWORD)).ok).toBe(true);
+    for (let i = 0; i < LOCKOUT_ATTEMPTS + 2; i += 1) await attemptLogin(db, "pr_cage", "wrong", ATTACKER);
+    expect((await attemptLogin(db, "pr_cage", PASSWORD, ATTACKER)).ok).toBe(false);
+
+    expect((await attemptLogin(db, "pr_cage", PASSWORD, PROMOTER)).ok).toBe(true);
+    // The promoter's sign-in clears their own count, not the attacker's lock.
+    expect(await failures(ATTACKER)).toBe(LOCKOUT_ATTEMPTS);
+  });
+
+  it("opens again once the window has closed, and prunes the row that held it", async () => {
+    const db = await promoter();
+    await lock(ATTACKER, Date.now() - 16 * 60 * 1000);
+    expect((await attemptLogin(db, "pr_cage", PASSWORD, ATTACKER)).ok).toBe(true);
+    expect(await failures(ATTACKER)).toBe(0);
+  });
+
+  it("answers an unknown promoter the way it answers a wrong password", async () => {
+    const db = await promoter();
+    expect(await attemptLogin(db, "nobody", PASSWORD, ATTACKER)).toEqual({ ok: false });
+    expect(await failures(ATTACKER)).toBe(0);
   });
 });
 
 describe("changePassword", () => {
+  /** What a request with no address is counted under, which is what the test requests are. */
+  let UNATTRIBUTED = "";
+  beforeAll(async () => {
+    UNATTRIBUTED = await loginBucket("unattributed", TEST_SESSION_SECRET);
+  });
+
   const change = (current: string) => {
     const data = new FormData();
     data.set("current", current);
@@ -83,15 +117,12 @@ describe("changePassword", () => {
       ok: false,
       error: ACCOUNT_COPY.currentNotRecognised,
     });
-    expect(await failures()).toBe(1);
+    expect(await failures(UNATTRIBUTED)).toBe(1);
   });
 
-  it("takes no current password at all once the account is locked", async () => {
-    const db = await promoter();
-    await db
-      .update(schema.promoters)
-      .set({ failedLogins: LOCKOUT_ATTEMPTS, firstFailedLoginAt: Date.now() })
-      .where(eq(schema.promoters.id, "pr_cage"));
+  it("takes no current password at all from an address that is locked out", async () => {
+    await promoter();
+    await lock(UNATTRIBUTED);
     await signInAs("pr_cage");
     expect(await change(PASSWORD)).toEqual({
       ok: false,
@@ -99,11 +130,13 @@ describe("changePassword", () => {
     });
   });
 
-  it("still changes it for the right current password, and clears the count", async () => {
+  it("still changes it for the right current password, and clears every count on the account", async () => {
     await promoter();
+    await lock(ATTACKER);
     await signInAs("pr_cage");
     expect((await change(PASSWORD)).ok).toBe(true);
-    expect(await failures()).toBe(0);
+    expect(await failures(UNATTRIBUTED)).toBe(0);
+    expect(await failures(ATTACKER)).toBe(0);
   });
 });
 

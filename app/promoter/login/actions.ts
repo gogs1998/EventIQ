@@ -4,8 +4,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { withinLoginLimit } from "@/lib/rate-limit";
-import { attemptLogin } from "@/lib/session";
-import { signIn, signOut } from "@/lib/session";
+import { attemptLogin, loginBucketFor, signIn, signOut } from "@/lib/session";
 
 /** The one message, whatever went wrong. */
 const REFUSED = "Those details were not recognised. Check the promoter name and the password.";
@@ -21,8 +20,9 @@ const REFUSED = "Those details were not recognised. Check the promoter name and 
  * The limiter is asked before the password is checked, so a flood costs a
  * counter rather than a PBKDF2 derivation each — it is the expensive half of
  * this action and doing it first would make the login form the cheapest way to
- * spend our CPU. See lib/rate-limit.ts, and lib/lockout.ts for the bound on
- * guessing one account from many addresses.
+ * spend our CPU. See lib/rate-limit.ts, and lib/lockout.ts for the lockout,
+ * which is counted per account and address so a stranger's guessing cannot
+ * shut the promoter out.
  *
  * The redirect target is checked to be a path on this site: an open redirect on
  * a login form is how a convincing phishing link gets built.
@@ -54,9 +54,10 @@ export async function login(_state: string | null, form: FormData): Promise<stri
 
   if (!slug || !password) return "Enter a promoter name and a password.";
 
-  if (!(await withinLoginLimit(await headers()))) return REFUSED;
+  const h = await headers();
+  if (!(await withinLoginLimit(h))) return REFUSED;
 
-  const result = await attemptLogin(await getDb(), slug, password);
+  const result = await attemptLogin(await getDb(), slug, password, await loginBucketFor(h));
   if (!result.ok) return REFUSED;
 
   // A fresh cookie every time, so nothing a caller was holding before they

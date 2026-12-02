@@ -236,6 +236,7 @@ export async function buildSeed({
     `DELETE FROM sponsors WHERE promoter_id = ${lit(promoterId)};`,
     // An outstanding reset link must not survive the account it was minted for.
     `DELETE FROM password_resets WHERE promoter_id = ${lit(promoterId)};`,
+    `DELETE FROM login_failures WHERE promoter_id = ${lit(promoterId)};`,
     `DELETE FROM promoters WHERE id = ${lit(promoterId)};`,
   );
 

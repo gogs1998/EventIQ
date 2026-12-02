@@ -5,13 +5,14 @@ import {
   NO_FAILURES,
   afterFailure,
   lockedOut,
+  loginBucket,
 } from "@/lib/lockout";
 
 /**
- * The edge limiter counts callers. There is one promoter and one password, so
- * the guess worth defending against is the patient one spread across a lot of
- * addresses, and every one of those callers is inside their allowance. This is
- * the half that counts the account instead.
+ * The counts held against one account from one address bucket. Keyed on both,
+ * so a stranger guessing locks themselves out and never the promoter signing in
+ * from somewhere else (lib/lockout.ts); the per-bucket behaviour against a real
+ * database is in tests/db/login.test.ts.
  */
 const NOW = 1_700_000_000_000;
 
@@ -28,9 +29,8 @@ describe("lockedOut", () => {
   });
 
   /**
-   * The window is not extended by knocking, so an attacker cannot keep the
-   * promoter out of their own dashboard on show night. There is nobody to ring
-   * for a reset, and that outcome is worse than the guessing.
+   * The window is not extended by knocking, so even the address that locked
+   * itself is let back in when it closes.
    */
   it("opens again once the window has passed, however many attempts there were", () => {
     const shut = { failedLogins: 400, firstFailedLoginAt: NOW - LOCKOUT_WINDOW_MS };
@@ -68,5 +68,25 @@ describe("afterFailure", () => {
       expect(lockedOut(failures, NOW)).toBe(false);
     }
     expect(lockedOut(afterFailure(failures, NOW), NOW)).toBe(true);
+  });
+});
+
+describe("loginBucket", () => {
+  const SECRET = "test-session-secret-0123456789abcdef";
+
+  it("names the same address the same way every time", async () => {
+    expect(await loginBucket("203.0.113.7", SECRET)).toBe(await loginBucket("203.0.113.7", SECRET));
+  });
+
+  it("keeps different addresses apart, so one cannot lock out another", async () => {
+    expect(await loginBucket("203.0.113.7", SECRET)).not.toBe(await loginBucket("203.0.113.8", SECRET));
+  });
+
+  /** An unkeyed hash of an IPv4 address is reversed by trying all four billion. */
+  it("stores neither the address nor anything computable without the secret", async () => {
+    const bucket = await loginBucket("203.0.113.7", SECRET);
+    expect(bucket).toMatch(/^[0-9a-f]{32}$/);
+    expect(bucket).not.toContain("203");
+    expect(await loginBucket("203.0.113.7", "another-secret-entirely-0123456789")).not.toBe(bucket);
   });
 });

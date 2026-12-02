@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, lte, sql } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import {
   ABSENT_PROMOTER_HASH,
@@ -13,7 +13,8 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { getDb, requireSecret, type Db } from "@/lib/db";
-import { LOCKOUT_ATTEMPTS, LOCKOUT_WINDOW_MS, NO_FAILURES, lockedOut } from "@/lib/lockout";
+import { LOCKOUT_ATTEMPTS, LOCKOUT_WINDOW_MS, NO_FAILURES, lockedOut, loginBucket } from "@/lib/lockout";
+import { callerKey, type HeaderReader } from "@/lib/rate-limit";
 
 /**
  * Server-side session handling.
@@ -128,11 +129,12 @@ export type LoginResult =
  * a login form into a way of finding out who exists — and a lockout that
  * announces itself tells an attacker their guessing is working.
  *
- * The counting is the half the edge limiter cannot do: it bounds callers, and
- * one password guessed slowly from many addresses is many callers. See
- * lib/lockout.ts for why the window does not extend while the door is shut.
+ * `bucket` is `loginBucket` of the caller's address bucket. The count is held
+ * per account and bucket, so guessing from one address locks that address and
+ * not the promoter signing in from another; lib/lockout.ts says why that
+ * replaced a count per account.
  */
-export async function attemptLogin(db: Db, slug: string, password: string): Promise<LoginResult> {
+export async function attemptLogin(db: Db, slug: string, password: string, bucket: string): Promise<LoginResult> {
   const [promoter] = await db
     .select()
     .from(schema.promoters)
@@ -140,11 +142,12 @@ export async function attemptLogin(db: Db, slug: string, password: string): Prom
     .limit(1);
 
   const now = Date.now();
+  const failures = promoter ? await failuresFrom(db, promoter.id, bucket) : NO_FAILURES;
 
-  if (!promoter?.passwordHash || lockedOut(promoter, now)) {
+  if (!promoter?.passwordHash || lockedOut(failures, now)) {
     // Still do the work, so an unknown promoter is not distinguishable by timing.
-    // A locked account is not counted against again either: the window closes
-    // fifteen minutes after it opened however hard anybody keeps knocking.
+    // A locked bucket is not counted against again either: its window closes
+    // fifteen minutes after it opened however hard it keeps knocking.
     await verifyPassword(password, ABSENT_PROMOTER_HASH);
     return { ok: false };
   }
@@ -153,47 +156,78 @@ export async function attemptLogin(db: Db, slug: string, password: string): Prom
   // Read, verify, then write was a race: forty guesses sent at once all read
   // the same count of nine, all verified, and the lock arrived after every one
   // of them had been tried.
-  if (!(await countAttempt(db, promoter.id, now))) {
+  if (!(await countAttempt(db, promoter.id, bucket, now))) {
     await verifyPassword(password, ABSENT_PROMOTER_HASH);
     return { ok: false };
   }
 
   if (!(await verifyPassword(password, promoter.passwordHash))) return { ok: false };
 
-  // The attempt that worked was counted on the way in, so it is cleared here.
+  // The attempt that worked was counted on the way in, so it is cleared here,
+  // for this address. Another address's count is its own business.
   await db
-    .update(schema.promoters)
-    .set(NO_FAILURES)
-    .where(eq(schema.promoters.id, promoter.id));
+    .delete(schema.loginFailures)
+    .where(and(eq(schema.loginFailures.promoterId, promoter.id), eq(schema.loginFailures.bucket, bucket)));
 
   return { ok: true, promoterId: promoter.id, sessionVersion: promoter.sessionVersion };
 }
 
+async function failuresFrom(db: Db, promoterId: string, bucket: string) {
+  const f = schema.loginFailures;
+  const [row] = await db
+    .select({ failedLogins: f.failedLogins, firstFailedLoginAt: f.firstFailedLoginAt })
+    .from(f)
+    .where(and(eq(f.promoterId, promoterId), eq(f.bucket, bucket)))
+    .limit(1);
+  return row ?? NO_FAILURES;
+}
+
 /**
- * Counts one attempt against the account and says whether it may go ahead.
+ * Counts one attempt against the account from this bucket and says whether it
+ * may go ahead.
  *
- * One statement, so the database rather than the request decides: the update
- * matches only while the account is not locked, increments the count or opens a
- * new window in the same breath, and comes back empty when the door is shut.
- * The same rule as `afterFailure` and `lockedOut` in lib/lockout.ts, written as
- * SQL because it has to happen in one step; the window still does not extend
- * while locked, because a locked row is not updated at all.
+ * One statement, so the database rather than the request decides: the upsert
+ * opens a row, increments it or opens a new window in the same breath, and its
+ * update half matches only while the bucket is not locked, so it comes back
+ * empty when the door is shut. The same rule as `afterFailure` and `lockedOut`
+ * in lib/lockout.ts, written as SQL because it has to happen in one step; the
+ * window still does not extend while locked, because a locked row is not
+ * updated at all.
+ *
+ * Rows whose window has closed are pruned first, so addresses that tried once
+ * and went away do not accumulate.
  *
  * Exported for the password change form, which takes the current password and
  * is therefore the same door as the login form.
  */
-export async function countAttempt(db: Db, promoterId: string, now: number): Promise<boolean> {
-  const p = schema.promoters;
-  const inWindow = sql`(${p.firstFailedLoginAt} IS NOT NULL AND ${now} - ${p.firstFailedLoginAt} < ${LOCKOUT_WINDOW_MS})`;
+export async function countAttempt(db: Db, promoterId: string, bucket: string, now: number): Promise<boolean> {
+  const f = schema.loginFailures;
+  await db
+    .delete(f)
+    .where(and(eq(f.promoterId, promoterId), lte(f.firstFailedLoginAt, now - LOCKOUT_WINDOW_MS)));
+
+  const inWindow = sql`(${now} - ${f.firstFailedLoginAt} < ${LOCKOUT_WINDOW_MS})`;
   const rows = await db
-    .update(p)
-    .set({
-      failedLogins: sql`CASE WHEN ${inWindow} THEN ${p.failedLogins} + 1 ELSE 1 END`,
-      firstFailedLoginAt: sql`CASE WHEN ${inWindow} THEN ${p.firstFailedLoginAt} ELSE ${now} END`,
+    .insert(f)
+    .values({ promoterId, bucket, failedLogins: 1, firstFailedLoginAt: now })
+    .onConflictDoUpdate({
+      target: [f.promoterId, f.bucket],
+      set: {
+        failedLogins: sql`CASE WHEN ${inWindow} THEN ${f.failedLogins} + 1 ELSE 1 END`,
+        firstFailedLoginAt: sql`CASE WHEN ${inWindow} THEN ${f.firstFailedLoginAt} ELSE ${now} END`,
+      },
+      setWhere: sql`NOT (${f.failedLogins} >= ${LOCKOUT_ATTEMPTS} AND ${inWindow})`,
     })
-    .where(
-      and(eq(p.id, promoterId), sql`NOT (${p.failedLogins} >= ${LOCKOUT_ATTEMPTS} AND ${inWindow})`),
-    )
-    .returning({ id: p.id });
+    .returning({ promoterId: f.promoterId });
   return rows.length > 0;
+}
+
+/** Everything counted against an account, from every address: a new password starts clean. */
+export async function clearLoginFailures(db: Db, promoterId: string): Promise<void> {
+  await db.delete(schema.loginFailures).where(eq(schema.loginFailures.promoterId, promoterId));
+}
+
+/** The bucket a sign-in from these headers is counted under. */
+export async function loginBucketFor(headers: HeaderReader): Promise<string> {
+  return loginBucket(callerKey(headers), await requireSecret("SESSION_SECRET"));
 }

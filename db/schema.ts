@@ -33,11 +33,10 @@ export const promoters = sqliteTable("promoters", {
   /** PBKDF2 verifier, `iterations:salt:hash` in base64. Never the password. */
   passwordHash: text("password_hash"),
   /**
-   * Failed sign-ins in the window that began at `firstFailedLoginAt`, and the
-   * whole of the per-account lockout. The limiter at the edge counts callers,
-   * and a password guessed from a thousand addresses is not a caller — so the
-   * account has to hold a count of its own. Cleared by a sign-in that works.
-   * See lib/lockout.ts.
+   * Retired: the lockout used to be one count per account, which let anybody
+   * who knew the slug keep the promoter out (lib/lockout.ts). It is counted per
+   * account and address in `loginFailures` now, and nothing reads these. They
+   * stay because migrations here only ever add.
    */
   failedLogins: integer("failed_logins").notNull().default(0),
   firstFailedLoginAt: integer("first_failed_login_at"),
@@ -89,6 +88,30 @@ export const passwordResets = sqliteTable(
   // The digest is the only thing the page can look a row up by, and it is unique
   // because two rows sharing one would be one link opening two accounts.
   (table) => [uniqueIndex("password_resets_token_digest").on(table.tokenDigest)],
+);
+
+/**
+ * Failed sign-ins against one account from one address, in the window that
+ * began at `firstFailedLoginAt`. Keyed on both, so guessing from one address
+ * shuts that address out and nobody else: see lib/lockout.ts for why a count
+ * per account alone was a way to keep the promoter out of their own dashboard.
+ *
+ * `bucket` is an HMAC of the caller's address bucket (lib/rate-limit.ts), not
+ * the address, so the table is not a log of who tried to sign in. Rows are
+ * cleared by a sign-in that works from that address and by a password change
+ * or reset, and a row whose window has closed is pruned on the next attempt.
+ */
+export const loginFailures = sqliteTable(
+  "login_failures",
+  {
+    promoterId: text("promoter_id")
+      .notNull()
+      .references(() => promoters.id, { onDelete: "cascade" }),
+    bucket: text("bucket").notNull(),
+    failedLogins: integer("failed_logins").notNull(),
+    firstFailedLoginAt: integer("first_failed_login_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.promoterId, table.bucket] })],
 );
 
 

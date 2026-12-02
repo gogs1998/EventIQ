@@ -7,9 +7,9 @@ import { attempt, done, refuse, type ActionResult } from "@/lib/action-result";
 import { digestToken, hashPassword, passwordLongEnough } from "@/lib/auth";
 import { ACCOUNT_COPY, RESET_COPY } from "@/lib/copy";
 import { getDb } from "@/lib/db";
-import { NO_FAILURES } from "@/lib/lockout";
 import { resetUsable } from "@/lib/password-reset";
 import { withinLoginLimit } from "@/lib/rate-limit";
+import { clearLoginFailures } from "@/lib/session";
 
 /**
  * Spending a reset link.
@@ -84,13 +84,10 @@ export async function setPasswordFromReset(
         // The version bump is the point of doing this rather than only writing
         // a hash: somebody resetting a password has usually lost control of
         // something, and every session already out there ends here.
-        .set({
-          passwordHash,
-          sessionVersion: promoter.sessionVersion + 1,
-          // Whatever guessing locked the account is what sent them here.
-          ...NO_FAILURES,
-        })
+        .set({ passwordHash, sessionVersion: promoter.sessionVersion + 1 })
         .where(eq(schema.promoters.id, promoter.id));
+      // Whatever guessing was counted was against the old password.
+      await clearLoginFailures(db, promoter.id);
 
       return done({ message: RESET_COPY.done });
     },

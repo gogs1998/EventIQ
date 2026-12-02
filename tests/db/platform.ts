@@ -182,6 +182,7 @@ export async function emptyTables(d1: D1Database): Promise<void> {
     "sponsors",
     "render_keys",
     "password_resets",
+    "login_failures",
     "promoters",
     "import_cache",
   ];

@@ -218,7 +218,6 @@ async function create() {
       slug,
       name,
       password_hash: await hashPassword(password),
-      failed_logins: 0,
       session_version: 0,
       created_at: Date.now(),
     }),
@@ -238,15 +237,15 @@ async function setPassword() {
   const { password, made } = passwordFrom();
   // The version bump is the revocation: every cookie already issued for this
   // account names the old generation and stops working on its next request.
-  // Failures are cleared with it, so a locked account is opened by this rather
-  // than left shut for the rest of the window.
+  // Failures are cleared with it, so an address locked out is opened by this
+  // rather than left shut for the rest of the window.
   d1(
     `UPDATE promoters
         SET password_hash = ${lit(await hashPassword(password))},
-            session_version = session_version + 1,
-            failed_logins = 0,
-            first_failed_login_at = NULL
-      WHERE slug = ${lit(slug)};`,
+            session_version = session_version + 1
+      WHERE slug = ${lit(slug)};
+     DELETE FROM login_failures
+      WHERE promoter_id = (SELECT id FROM promoters WHERE slug = ${lit(slug)});`,
   );
 
   console.log(`Password changed for "${slug}".`);
