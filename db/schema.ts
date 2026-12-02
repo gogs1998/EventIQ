@@ -600,8 +600,9 @@ export const renderJobs = sqliteTable(
  * asks are not known in advance.
  *
  * There is no user identifier here and none is wanted. `sessionId` is a random
- * value held for the length of one visit so that opens can be counted per
- * spectator rather than per reload, and it is not stored anywhere else.
+ * value the server issued in a counting token for one visit (lib/track-token.ts),
+ * so that opens can be counted per spectator rather than per reload, and it is
+ * not stored anywhere else.
  */
 export const analyticsEvents = sqliteTable(
   "analytics_events",
@@ -616,10 +617,19 @@ export const analyticsEvents = sqliteTable(
     fighterId: text("fighter_id"),
     sponsorId: text("sponsor_id"),
     sessionId: text("session_id"),
+    /**
+     * The session, the kind and what it names, in one string (trackDedupeKey):
+     * one row per session per thing done, enforced by the unique index below.
+     * Null on rows from before counting tokens, which a unique index lets be.
+     */
+    dedupeKey: text("dedupe_key"),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [
     index("analytics_event_kind").on(table.eventId, table.kind),
+    uniqueIndex("analytics_event_dedupe").on(table.dedupeKey),
+    // The ceiling on rows per session counts by this.
+    index("analytics_event_session").on(table.sessionId),
     /**
      * The same show, in the order the rows arrived.
      *

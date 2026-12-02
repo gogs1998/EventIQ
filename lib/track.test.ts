@@ -7,7 +7,9 @@ import { countableRequest, parseTrackBody } from "@/lib/track";
  * a sponsor is what this will accept, and it answers 204 either way — a caller
  * must not be able to learn from it which shows exist.
  */
-const open = { slug: "cage-county-12", kind: "programme_open" };
+/** Shaped like a counting token; whether it is genuine is the route's question (tests/db/track.test.ts). */
+const token = `${"a".repeat(60)}.${"b".repeat(43)}`;
+const open = { slug: "cage-county-12", kind: "programme_open", token };
 
 describe("parseTrackBody", () => {
   it("takes a programme open with nothing else on it", () => {
@@ -17,7 +19,7 @@ describe("parseTrackBody", () => {
       boutNumber: null,
       fighterId: null,
       sponsorId: null,
-      sessionId: null,
+      token,
     });
   });
 
@@ -29,7 +31,7 @@ describe("parseTrackBody", () => {
         boutNumber: 15,
         fighterId: "nadia-farrukh",
         sponsorId: "mouthguards-pro",
-        sessionId: "0b9c1f2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f",
+        token,
       }),
     ).toEqual({
       slug: "cage-county-12",
@@ -37,7 +39,7 @@ describe("parseTrackBody", () => {
       boutNumber: 15,
       fighterId: "nadia-farrukh",
       sponsorId: "mouthguards-pro",
-      sessionId: "0b9c1f2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f",
+      token,
     });
   });
 
@@ -60,6 +62,7 @@ describe("parseTrackBody", () => {
         kind: "video_share",
         boutNumber: 15,
         fighterId: "nadia-farrukh",
+        token,
       }),
     ).toEqual({
       slug: "cage-county-12",
@@ -67,7 +70,7 @@ describe("parseTrackBody", () => {
       boutNumber: 15,
       fighterId: "nadia-farrukh",
       sponsorId: null,
-      sessionId: null,
+      token,
     });
     // From the running order rather than a fighter's own page: the bout is what
     // the count is about and the fighter is only ever extra.
@@ -114,28 +117,26 @@ describe("parseTrackBody", () => {
   });
 
   /**
-   * Bounded rather than parsed. It only has to be distinct within one show, so
-   * there is no reason to keep more of a value than the count requires — and no
-   * reason to let a caller choose how much of it there is.
+   * The session is the server's, out of the token, so a body that brings its
+   * own is not reading it and one without a token is not counted at all.
    */
-  it("bounds the session id", () => {
-    expect(parseTrackBody({ ...open, sessionId: "x".repeat(37) })).toBeNull();
-    expect(parseTrackBody({ ...open, sessionId: "short" })).toBeNull();
-    expect(parseTrackBody({ ...open, sessionId: "<script>alert(1)</script>" })).toBeNull();
-    expect(parseTrackBody({ ...open, sessionId: "0b9c1f2e-3a4b-4c5d-8e6f-7a8b" })?.sessionId).toBe(
-      "0b9c1f2e-3a4b-4c5d-8e6f-7a8b",
-    );
+  it("requires a token, shaped like one, and ignores a session id the body chose", () => {
+    expect(parseTrackBody({ slug: open.slug, kind: open.kind })).toBeNull();
+    expect(parseTrackBody({ ...open, token: "" })).toBeNull();
+    expect(parseTrackBody({ ...open, token: "no-dot-in-it" })).toBeNull();
+    expect(parseTrackBody({ ...open, token: `${"a".repeat(401)}.${"b".repeat(43)}` })).toBeNull();
+    expect(parseTrackBody({ ...open, token: "<script>.alert(1)" })).toBeNull();
+    expect(parseTrackBody({ ...open, sessionId: "attacker-chosen" })).not.toHaveProperty("sessionId");
   });
 
   it("takes what the programme itself sends, which is the point of the bounds", () => {
-    const sessionId = crypto.randomUUID();
-    expect(parseTrackBody({ ...open, kind: "bout_expand", boutNumber: 3, sessionId })).toEqual({
+    expect(parseTrackBody({ ...open, kind: "bout_expand", boutNumber: 3 })).toEqual({
       slug: "cage-county-12",
       kind: "bout_expand",
       boutNumber: 3,
       fighterId: null,
       sponsorId: null,
-      sessionId,
+      token,
     });
   });
 });

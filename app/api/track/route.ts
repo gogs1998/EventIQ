@@ -1,8 +1,16 @@
+import { sql } from "drizzle-orm";
 import * as schema from "@/db/schema";
-import { getDb } from "@/lib/db";
+import { getDb, requireSecret } from "@/lib/db";
 import { eventVisibility, trackRefsBelong } from "@/lib/db/queries";
 import { withinTrackLimit } from "@/lib/rate-limit";
 import { countableRequest, parseTrackBody, trackSignals } from "@/lib/track";
+import {
+  TRACK_ROWS_PER_SESSION,
+  readTrackToken,
+  sameOrigin,
+  trackDedupeKey,
+  trackTokenLive,
+} from "@/lib/track-token";
 
 /**
  * Counts one interaction.
@@ -12,13 +20,15 @@ import { countableRequest, parseTrackBody, trackSignals } from "@/lib/track";
  * between a recognised and an unrecognised event would be a way of enumerating
  * which shows exist.
  *
- * Which is why what it will write has to be narrow. It takes no credential and
- * cannot — the beacon is sent as the page goes — so an open endpoint that wrote
- * whatever it was handed would be a table anybody could fill, and these counts
- * are the evidence a promoter puts in front of a sponsor. Four things bound it:
- * the caller's allowance, whether the request looks like a browser at all, the
- * shape check in lib/track.ts, and the requirement that the show is published
- * and that every id named is actually on it.
+ * Which is why what it will write has to be narrow. A spectator has no sign-in,
+ * and an open endpoint that wrote whatever it was handed would be a table
+ * anybody could fill, when these counts are the evidence a promoter puts in
+ * front of a sponsor. So it is bounded by: the caller's allowance; an `Origin`
+ * that is this site; whether the request looks like a browser at all; the shape
+ * check in lib/track.ts; a counting token the server issued for this show and
+ * that has not expired (lib/track-token.ts), which is where the session comes
+ * from; the show being published with every id named actually on it; one row
+ * per session per thing done; and a ceiling on rows per session.
  *
  * Privacy is unchanged and is the point: no address is stored, no cookie is set
  * and nothing here identifies a person. The crawler check reads the user agent
@@ -29,6 +39,11 @@ const ok = () => new Response(null, { status: 204 });
 
 export async function POST(request: Request) {
   if (!(await withinTrackLimit(request))) return ok();
+
+  // A beacon is a POST, and a browser stamps every POST with the page's origin.
+  if (!sameOrigin(request.headers.get("origin"), { url: request.url, host: request.headers.get("host") })) {
+    return ok();
+  }
 
   // A crawler, an unfurler, a headless browser or a scripted client is not a
   // spectator, and counting one puts a number in front of a sponsor that nobody
@@ -47,6 +62,11 @@ export async function POST(request: Request) {
   if (!write) return ok();
 
   try {
+    // The session is the server's, out of a token it signed for this show and
+    // nothing the body says about itself.
+    const session = await readTrackToken(write.token, await requireSecret("SESSION_SECRET"));
+    if (!session || session.slug !== write.slug || !trackTokenLive(session, Date.now())) return ok();
+
     const db = await getDb();
 
     // A draft show counts nothing. Its programme is not readable, so an
@@ -56,15 +76,16 @@ export async function POST(request: Request) {
     if (!event?.published) return ok();
     if (!(await trackRefsBelong(db, event.id, write))) return ok();
 
-    await db.insert(schema.analyticsEvents).values({
-      eventId: event.id,
-      kind: write.kind,
-      boutNumber: write.boutNumber,
-      fighterId: write.fighterId,
-      sponsorId: write.sponsorId,
-      sessionId: write.sessionId,
-      createdAt: Date.now(),
-    });
+    // One statement, so the ceiling holds against beacons sent at once: the row
+    // goes in only while the session is under it, and a second of the same thing
+    // from the same session meets the unique index and is dropped.
+    const a = schema.analyticsEvents;
+    await db.run(sql`
+      INSERT INTO ${a} (event_id, kind, bout_number, fighter_id, sponsor_id, session_id, dedupe_key, created_at)
+      SELECT ${event.id}, ${write.kind}, ${write.boutNumber}, ${write.fighterId}, ${write.sponsorId},
+             ${session.sessionId}, ${trackDedupeKey(session.sessionId, write)}, ${Date.now()}
+      WHERE (SELECT count(*) FROM ${a} WHERE ${a.sessionId} = ${session.sessionId}) < ${TRACK_ROWS_PER_SESSION}
+      ON CONFLICT DO NOTHING`);
   } catch {
     // A lost count is not worth an error in a spectator's face.
   }

@@ -1157,6 +1157,21 @@ export function renderCountLabel(current: number, bouts: number): string {
  * ---------------------------------------------------------------------- */
 
 /**
+ * What the dashboard says about its own numbers, which is what a promoter will
+ * repeat to a sponsor. It says what a count is rather than only that it is real:
+ * since counting tokens (lib/track-token.ts) each figure is visits that did a
+ * thing, not requests that arrived, and a sponsor asking "is that forty people
+ * or one person forty times?" deserves the answer written down.
+ */
+export const REPORT_COPY = {
+  counted:
+    "Each number counts visits to the programme from a browser, at most once per visit for " +
+    "each thing done: one open, one look at each bout, one tap on each sponsor. Link previews, " +
+    "crawlers and automated browsers are left out, so the figures may be lower than the room " +
+    "but are not inflated. Nothing here is estimated, and a figure with nothing counted reads as zero.",
+} as const;
+
+/**
  * The sign-in form.
  *
  * Read by somebody using the product for the first time, holding two things an

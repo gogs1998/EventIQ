@@ -661,7 +661,8 @@ const readProgramme = async (userAgent) => {
   let seen = 0;
   const bothCounted = new Promise((resolve) => {
     spectator.on("response", (r) => {
-      if (r.url().includes("/api/track") && ++seen >= 2) resolve();
+      // The beacons, not the token fetched ahead of them from /api/track/token.
+      if (new URL(r.url()).pathname === "/api/track" && ++seen >= 2) resolve();
     });
     setTimeout(resolve, 20000);
   });

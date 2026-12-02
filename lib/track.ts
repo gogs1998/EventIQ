@@ -15,9 +15,10 @@ import { ANALYTICS_KINDS, type AnalyticsKind } from "@/lib/types";
  * Whether the ids in an accepted body actually belong to the show is the other
  * half, and it needs queries: lib/db/queries.ts, trackRefsBelong.
  *
- * There is deliberately nothing here that identifies a person. `sessionId` is a
- * random value from sessionStorage, bounded rather than parsed, and it is the
- * only thing in the row that outlives the request. See section 9.
+ * There is deliberately nothing here that identifies a person. The body carries
+ * the counting token lib/track-token.ts issued, bounded here and verified by the
+ * route; the session id in the row comes out of that token, never out of the
+ * body. See section 9.
  */
 
 /**
@@ -91,7 +92,8 @@ const KINDS = new Set<string>(ANALYTICS_KINDS);
 /** Slugs and ids are generated here, so they are known shapes rather than free text. */
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const SESSION_ID = /^[A-Za-z0-9-]{8,36}$/;
+/** A counting token: two base64url parts, verified by the route rather than here. */
+const TOKEN = /^[A-Za-z0-9_-]{1,400}.[A-Za-z0-9_-]{43}$/;
 
 /** A fifteen-bout card is a big one. Anything past this is not a running order. */
 const MAX_BOUT_NUMBER = 99;
@@ -102,7 +104,8 @@ export type TrackWrite = {
   boutNumber: number | null;
   fighterId: string | null;
   sponsorId: string | null;
-  sessionId: string | null;
+  /** The counting token. Required: a body without one is not counted. */
+  token: string;
 };
 
 /**
@@ -125,17 +128,11 @@ export function parseTrackBody(body: unknown): TrackWrite | null {
   const boutNumber = optionalNumber(fields.boutNumber);
   const fighterId = optionalText(fields.fighterId, ID);
   const sponsorId = optionalText(fields.sponsorId, ID);
-  const sessionId = optionalText(fields.sessionId, SESSION_ID);
-  if (
-    boutNumber === undefined ||
-    fighterId === undefined ||
-    sponsorId === undefined ||
-    sessionId === undefined
-  ) {
-    return null;
-  }
+  const token = fields.token;
+  if (boutNumber === undefined || fighterId === undefined || sponsorId === undefined) return null;
+  if (typeof token !== "string" || !TOKEN.test(token)) return null;
 
-  return { slug, kind: kind as AnalyticsKind, boutNumber, fighterId, sponsorId, sessionId };
+  return { slug, kind: kind as AnalyticsKind, boutNumber, fighterId, sponsorId, token };
 }
 
 /** null where the field was left out, undefined where it was there and wrong. */

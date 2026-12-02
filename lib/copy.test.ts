@@ -77,6 +77,7 @@ import {
   videoSentNote,
   winsEdge,
   WITHDRAWN,
+  REPORT_COPY,
 } from "@/lib/copy";
 import { PASSWORD_MIN_LENGTH } from "@/lib/auth";
 import { CONSENT_TEXT, MINIMUM_AGE } from "@/lib/consent";
@@ -1847,5 +1848,15 @@ describe("the confirmed clip copy", () => {
     expect(CONFIRMED_CLIP.title("Chloe Baines", "Cage County 12")).toBe(
       "Chloe Baines is on the card for Cage County 12",
     );
+  });
+});
+
+describe("what the dashboard says its numbers are", () => {
+  it("says what a count is, and claims nothing it cannot back", () => {
+    expect(REPORT_COPY.counted).toMatch(/once per visit/);
+    expect(REPORT_COPY.counted).toMatch(/not estimated|Nothing here is estimated/);
+    expect(REPORT_COPY.counted).not.toMatch(/[0-9]/);
+    expect(REPORT_COPY.counted).not.toMatch(/\b(he|she|him|her|his|hers)\b/i);
+    expect(REPORT_COPY.counted).not.toMatch(/!/);
   });
 });

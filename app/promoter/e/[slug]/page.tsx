@@ -36,6 +36,7 @@ import {
   videoReadyMessage,
   CONFIRMED_CLIP,
   confirmedReadyMessage,
+  REPORT_COPY,
 } from "@/lib/copy";
 import { cx } from "@/lib/cx";
 import {
@@ -303,10 +304,7 @@ function Head({
 function Foot() {
   return (
     <footer className="border-hairline text-ash-dim mt-10 border-t pt-6 text-xs leading-relaxed">
-      <p>
-        Numbers on this page are counted from real interactions or shown as zero. None of
-        them are estimated.
-      </p>
+      <p>{REPORT_COPY.counted}</p>
       <Link href="/" className="hover:text-chalk mt-3 inline-block transition-colors">
         Back to EventIQ
       </Link>
