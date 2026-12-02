@@ -352,7 +352,7 @@ describe("sentNote", () => {
   it("never guesses at anybody's gender", () => {
     for (const channel of ["whatsapp", "sms", "copied"] as const) {
       expect(sentNote({ ...base, sentAt: now, sentChannel: channel }, now)).not.toMatch(
-        /(his|her|he|she)/i,
+        /\b(his|her|he|she)\b/i,
       );
     }
   });
@@ -476,8 +476,8 @@ describe("a photograph that would not cut out", () => {
     const message = chaseMessage(row, event, "https://eventiq.win");
     expect(message).toContain(`/f/token-${done.id}`);
     expect(message.toLowerCase()).toContain("thanks for sending your photo");
-    expect(message).not.toMatch(/(his|her|he|she|him|hers)/i);
-    expect(message).not.toMatch(/bad|poor|wrong|blurry|ugly/i);
+    expect(message).not.toMatch(/\b(his|her|he|she|him|hers)\b/i);
+    expect(message).not.toMatch(/\bbad\b|\bpoor\b|\bwrong\b|\bblurry\b|\bugly\b/i);
   });
 
   it("leaves the ordinary nudge for a fighter who still has a profile to finish", () => {

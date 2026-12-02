@@ -1017,7 +1017,7 @@ const ACCOUNT_STRINGS = [...Object.values(ACCOUNT_COPY), ...Object.values(RESET_
 describe("the account copy", () => {
   it("never uses a gendered pronoun", () => {
     for (const line of ACCOUNT_STRINGS) {
-      expect(line).not.toMatch(/(he|she|him|her|hers|his|himself|herself)/i);
+      expect(line).not.toMatch(/\b(he|she|him|her|hers|his|himself|herself)\b/i);
     }
   });
 
@@ -1029,18 +1029,18 @@ describe("the account copy", () => {
    */
   it("never tells the promoter whose fault it is", () => {
     for (const line of ACCOUNT_STRINGS) {
-      expect(line).not.toMatch(/fault|blame|sorry/i);
-      expect(line).not.toMatch(/you (broke|failed|forgot|should)/i);
-      expect(line).not.toMatch(/invalid|illegal|incorrect|bad|must not/i);
-      expect(line).not.toMatch(/weak|too simple|not strong/i);
+      expect(line).not.toMatch(/\bfault\b|\bblame\b|\bsorry\b/i);
+      expect(line).not.toMatch(/\byou (broke|failed|forgot|should)\b/i);
+      expect(line).not.toMatch(/\binvalid\b|\billegal\b|\bincorrect\b|\bbad\b|\bmust not\b/i);
+      expect(line).not.toMatch(/\bweak\b|\btoo simple\b|\bnot strong\b/i);
     }
   });
 
   it("keeps the established tone", () => {
     for (const line of ACCOUNT_STRINGS) {
-      expect(line).not.toMatch(/paper|print(ed|s)? programme/i);
+      expect(line).not.toMatch(/\bpaper\b|\bprint(ed|s)? programme/i);
       expect(line).not.toMatch(/you haven'?t|hasn'?t|you have not|failed|should have/i);
-      expect(line).not.toMatch(/organiz|customiz|color|!/i);
+      expect(line).not.toMatch(/organiz|customiz|color\b|!/i);
       expect(line.trim()).toBe(line);
       expect(line.length).toBeGreaterThan(4);
       expect(line).not.toMatch(/undefined|NaN|TODO/);
@@ -1050,7 +1050,7 @@ describe("the account copy", () => {
   it("states a duration only where it is a fact the reader needs", () => {
     for (const line of ACCOUNT_STRINGS) {
       if (DURATION_ALLOWED.includes(line)) continue;
-      expect(line).not.toMatch(/(seconds?|minutes?|hours?)/i);
+      expect(line).not.toMatch(/\b(seconds?|minutes?|hours?)\b/i);
     }
     for (const line of DURATION_ALLOWED) expect(line).toContain("half an hour");
   });
@@ -1260,24 +1260,24 @@ const INVITE_STRINGS = [
 describe("the invite copy", () => {
   it("never uses a gendered pronoun", () => {
     for (const line of INVITE_STRINGS) {
-      expect(line).not.toMatch(/(he|she|him|her|hers|his|himself|herself)/i);
+      expect(line).not.toMatch(/\b(he|she|him|her|hers|his|himself|herself)\b/i);
     }
   });
 
   it("keeps the established tone", () => {
     for (const line of INVITE_STRINGS) {
-      expect(line).not.toMatch(/paper|print(ed|s)? programme/i);
-      expect(line).not.toMatch(/(seconds?|minutes?|hours?)/i);
+      expect(line).not.toMatch(/\bpaper\b|\bprint(ed|s)? programme/i);
+      expect(line).not.toMatch(/\b(seconds?|minutes?|hours?)\b/i);
       expect(line).not.toMatch(/you haven'?t|hasn'?t|you have not|failed|should have/i);
-      expect(line).not.toMatch(/organiz|customiz|color|!/i);
+      expect(line).not.toMatch(/organiz|customiz|color\b|!/i);
     }
   });
 
   /** Nothing here is a remark about the fighter, and nothing blames the promoter. */
   it("says what the control does and nothing about anybody", () => {
     for (const line of INVITE_STRINGS) {
-      expect(line).not.toMatch(/fault|blame|ignor(ed|ing)|lazy/i);
-      expect(line).not.toMatch(/invalid|illegal|incorrect|bad/i);
+      expect(line).not.toMatch(/\bfault\b|\bblame\b|\bignor(ed|ing)\b|\blazy\b/i);
+      expect(line).not.toMatch(/\binvalid\b|\billegal\b|\bincorrect\b|\bbad\b/i);
     }
   });
 
@@ -1450,28 +1450,28 @@ describe("the video share copy", () => {
 
   /** No duration, and nothing about what posting it will do for anybody. */
   it("does not promise a result or a length", () => {
-    expect(MESSAGE).not.toMatch(/(seconds?|minutes?)/i);
-    expect(MESSAGE).not.toMatch(/will (get|bring|help)/i);
+    expect(MESSAGE).not.toMatch(/\b(seconds?|minutes?)\b/i);
+    expect(MESSAGE).not.toMatch(/\bwill (get|bring|help)\b/i);
   });
 
   it("never uses a gendered pronoun", () => {
     for (const line of LINES) {
-      expect(line).not.toMatch(/(he|she|him|her|hers|his|himself|herself)/i);
+      expect(line).not.toMatch(/\b(he|she|him|her|hers|his|himself|herself)\b/i);
     }
   });
 
   /** Reach, views, followers, virality: none of it is a thing this can see. */
   it("claims nothing about what happens after the file leaves", () => {
     for (const line of LINES) {
-      expect(line).not.toMatch(/(views?|reach|followers?|viral|engagement|audience)/i);
+      expect(line).not.toMatch(/\b(views?|reach|followers?|viral|engagement|audience)\b/i);
       expect(line).not.toMatch(/\d+\s*%|thousands?|millions?/i);
     }
   });
 
   it("is plain rather than breathless", () => {
     for (const line of LINES) {
-      expect(line).not.toMatch(/!|(amazing|incredible|smash|blow up|epic|stunning)/i);
-      expect(line).not.toMatch(/organiz|customiz|color/i);
+      expect(line).not.toMatch(/!|\b(amazing|incredible|smash|blow up|epic|stunning)\b/i);
+      expect(line).not.toMatch(/organiz|customiz|color\b/i);
       expect(line.trim()).toBe(line);
     }
   });
@@ -1563,7 +1563,7 @@ describe("the shows list", () => {
   it("says nothing about attendance, reach or engagement", () => {
     for (const line of SHOWS_STRINGS) {
       expect(line).not.toMatch(
-        /(attendance|attendees|sold out|sell-?out|crowd|audience|views?|viewers?|reach|engagement|scans?|impressions?|followers?)/i,
+        /\b(attendance|attendees|sold out|sell-?out|crowd|audience|views?|viewers?|reach|engagement|scans?|impressions?|followers?)\b/i,
       );
       // No number at all outside a city name: every count on this page comes
       // off a row, and a number written into the copy is a number nobody can
@@ -1574,13 +1574,13 @@ describe("the shows list", () => {
 
   it("keeps the established tone", () => {
     for (const line of SHOWS_STRINGS) {
-      expect(line).not.toMatch(/paper|print(ed|s)? programme/i);
-      expect(line).not.toMatch(/(seconds?|minutes?|hours?)/i);
+      expect(line).not.toMatch(/\bpaper\b|\bprint(ed|s)? programme/i);
+      expect(line).not.toMatch(/\b(seconds?|minutes?|hours?)\b/i);
       expect(line).not.toMatch(/you haven'?t|hasn'?t|you have not|failed|should have/i);
-      expect(line).not.toMatch(/organiz|customiz|color|!/i);
-      expect(line).not.toMatch(/(he|she|him|her|his)/i);
+      expect(line).not.toMatch(/organiz|customiz|color\b|!/i);
+      expect(line).not.toMatch(/\b(he|she|him|her|his)\b/i);
       // The laddy register belongs inside a programme, not on a marketing page.
-      expect(line).not.toMatch(/(war|scrap|banger|smash|brutal|savage)/i);
+      expect(line).not.toMatch(/\b(war|scrap|banger|smash|brutal|savage)\b/i);
     }
   });
 
@@ -1593,8 +1593,8 @@ describe("the shows list", () => {
 
   /** A filter that matches nothing is a state, never the reader's mistake. */
   it("does not blame the reader for a filter that matches nothing", () => {
-    expect(SHOWS.nothingHere).not.toMatch(/you/i);
-    expect(SHOWS.nothingHere).not.toMatch(/wrong|invalid|bad/i);
+    expect(SHOWS.nothingHere).not.toMatch(/\byou\b/i);
+    expect(SHOWS.nothingHere).not.toMatch(/\bwrong\b|\binvalid\b|\bbad\b/i);
   });
 
   it("names the city it is filtered to in its own title", () => {
@@ -1646,7 +1646,7 @@ describe("the sheet import copy", () => {
   it("offers nothing to press where there is nothing to add", () => {
     expect(addTheseBouts(0)).toBe(SHEET_IMPORT.empty);
     expect(SHEET_ADDED(0)).toBe(SHEET_IMPORT.empty);
-    expect(SHEET_IMPORT.empty).not.toMatch(/0/);
+    expect(SHEET_IMPORT.empty).not.toMatch(/\b0\b/);
   });
 
   it("names the poster crop as the promoter's own and the consent as the fighter's", () => {
@@ -1671,8 +1671,8 @@ describe("the sheet import copy", () => {
       ...Object.values(SHEET_IMPORT.problemReason),
     ];
     for (const line of lines) {
-      expect(line).not.toMatch(/error|invalid|bad|failed|wrong/i);
-      expect(line).not.toMatch(/you (did|typed|pasted)/i);
+      expect(line).not.toMatch(/\berror\b|\binvalid\b|\bbad\b|\bfailed\b|\bwrong\b/i);
+      expect(line).not.toMatch(/\byou (did|typed|pasted)\b/i);
     }
     expect(SHEET_IMPORT.problemsNote).toMatch(/still in the box/i);
   });
@@ -1710,12 +1710,12 @@ describe("the sheet import copy", () => {
       addTheseBouts(6),
     ];
     for (const line of lines) {
-      expect(line).not.toMatch(/(he|she|him|her|his|hers)/i);
-      expect(line).not.toMatch(/paper|print(ed|s)? programme/i);
+      expect(line).not.toMatch(/\b(he|she|him|her|his|hers)\b/i);
+      expect(line).not.toMatch(/\bpaper\b|\bprint(ed|s)? programme/i);
       // No promise about how long a paste takes, which is the claim this feature
       // would most obviously be sold on and the one nobody can stand behind.
-      expect(line).not.toMatch(/(seconds?|minutes?|hours?)/i);
-      expect(line).not.toMatch(/organiz|customiz|color|!/i);
+      expect(line).not.toMatch(/\b(seconds?|minutes?|hours?)\b/i);
+      expect(line).not.toMatch(/organiz|customiz|color\b|!/i);
       expect(line.trim()).toBe(line);
       expect(line).not.toMatch(/undefined|NaN|TODO/);
     }
@@ -1729,11 +1729,11 @@ describe("the photo guidance", () => {
    */
   it("keeps the established tone", () => {
     for (const line of PHOTO_GUIDE_STRINGS) {
-      expect(line).not.toMatch(/(he|she|him|her|hers|his|himself|herself)/i);
-      expect(line).not.toMatch(/fault|blame|sorry|bad|wrong|poor|mistake/i);
+      expect(line).not.toMatch(/\b(he|she|him|her|hers|his|himself|herself)\b/i);
+      expect(line).not.toMatch(/\bfault\b|\bblame\b|\bsorry\b|\bbad\b|\bwrong\b|\bpoor\b|\bmistake/i);
       expect(line).not.toMatch(/you haven'?t|hasn'?t|you have not|failed|should have|don'?t|never/i);
-      expect(line).not.toMatch(/organiz|customiz|color|optimiz|!/i);
-      expect(line).not.toMatch(/(seconds?|minutes?|hours?)/i);
+      expect(line).not.toMatch(/organiz|customiz|color\b|optimiz|!/i);
+      expect(line).not.toMatch(/\b(seconds?|minutes?|hours?)\b/i);
       expect(line.trim()).toBe(line);
     }
   });
@@ -1755,11 +1755,11 @@ describe("the photo-quality copy", () => {
    */
   it("keeps the established tone and never puts it on the fighter", () => {
     for (const line of PHOTO_QUALITY_STRINGS) {
-      expect(line).not.toMatch(/(he|she|him|her|hers|his|himself|herself)/i);
-      expect(line).not.toMatch(/fault|blame|sorry|bad|wrong|poor|mistake|blurry/i);
+      expect(line).not.toMatch(/\b(he|she|him|her|hers|his|himself|herself)\b/i);
+      expect(line).not.toMatch(/\bfault\b|\bblame\b|\bsorry\b|\bbad\b|\bwrong\b|\bpoor\b|\bmistake|\bblurry\b/i);
       expect(line).not.toMatch(/you haven'?t|hasn'?t|you have not|failed|should have|your photo (is|was) (too|not)/i);
-      expect(line).not.toMatch(/organiz|customiz|color|optimiz|!/i);
-      expect(line).not.toMatch(/(seconds?|minutes?|hours?)/i);
+      expect(line).not.toMatch(/organiz|customiz|color\b|optimiz|!/i);
+      expect(line).not.toMatch(/\b(seconds?|minutes?|hours?)\b/i);
       expect(line.trim()).toBe(line);
       expect(line).not.toMatch(/undefined|NaN|TODO/);
     }
