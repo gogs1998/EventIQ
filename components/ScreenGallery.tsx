@@ -41,7 +41,7 @@ const screens = [
     to: "fighter" as const,
     title: "A fighter's page",
     body: "Deep-linkable, so it goes in their Instagram bio and stays there.",
-    alt: "Callum Reeves' profile with his record, story and sponsors",
+    alt: "Callum Reeves' fighter profile, with the record, the story and the sponsors",
   },
   {
     key: "questionnaire",
