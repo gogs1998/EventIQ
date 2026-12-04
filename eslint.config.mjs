@@ -16,6 +16,8 @@ const eslintConfig = defineConfig([
     // anything we wrote in fifty thousand warnings about minified variables.
     ".open-next/**",
     ".wrangler/**",
+    // Vendored, minified and unmodified: see public/face-off/CREDITS.md.
+    "public/vendor/**",
   ]),
   {
     /**

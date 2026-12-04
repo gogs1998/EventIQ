@@ -1,0 +1,7 @@
+{
+  "name": "canvas",
+  "version": "2.11.2-stub",
+  "private": true,
+  "description": "Stands in for node-canvas, which mind-ar lists as a dependency for an offline compiler this repo does not use. See scripts/face-off-target.mjs.",
+  "main": "index.js"
+}

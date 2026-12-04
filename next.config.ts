@@ -34,21 +34,60 @@ import { SESSION_COOKIE_NAMES } from "./lib/auth";
  */
 const isDev = process.env.NODE_ENV !== "production";
 
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  "base-uri 'self'",
-  "object-src 'none'",
-  "frame-ancestors 'none'",
-  "form-action 'self'",
-  // blob: is the questionnaire showing a photograph back before it has uploaded.
-  "img-src 'self' data: blob:",
-  "media-src 'self' blob:",
-  "font-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
-  `connect-src 'self'${isDev ? " ws:" : ""}`,
-  ...(isDev ? [] : ["upgrade-insecure-requests"]),
-].join("; ");
+function policy({ workers = false }: { workers?: boolean } = {}) {
+  return [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+    // blob: is the questionnaire showing a photograph back before it has uploaded.
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "font-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
+    // The face-off builds its 3D model in the page and hands it to the viewer as
+    // a blob, which the viewer then fetches; MindAR builds its matching worker
+    // from a blob of its own bundled code. Only that page needs either.
+    `connect-src 'self'${workers ? " blob:" : ""}${isDev ? " ws:" : ""}`,
+    ...(workers ? ["worker-src 'self' blob:"] : []),
+    ...(isDev ? [] : ["upgrade-insecure-requests"]),
+  ].join("; ");
+}
+
+const contentSecurityPolicy = policy();
+
+function permissionsPolicy({ camera = false }: { camera?: boolean } = {}) {
+  return [
+    "accelerometer=()",
+    "autoplay=(self)",
+    `camera=${camera ? "(self)" : "()"}`,
+    "display-capture=()",
+    "encrypted-media=()",
+    "fullscreen=(self)",
+    "geolocation=()",
+    "gyroscope=()",
+    "magnetometer=()",
+    "microphone=()",
+    "midi=()",
+    "payment=()",
+    "usb=()",
+  ].join(", ");
+}
+
+/**
+ * The face-off is the one page that opens a camera: the back one to find the
+ * printed card, the front one for the selfie. Camera for this origin on this
+ * path only, and the blobs its two libraries need; every other header is the same.
+ * Listed after the general rule because Next lets the later of two matching
+ * rules win a header, which is what makes this an exception rather than a
+ * second policy for the whole site.
+ */
+const faceOffHeaders = [
+  { key: "content-security-policy", value: policy({ workers: true }) },
+  { key: "permissions-policy", value: permissionsPolicy({ camera: true }) },
+];
 
 const securityHeaders = [
   { key: "content-security-policy", value: contentSecurityPolicy },
@@ -61,26 +100,9 @@ const securityHeaders = [
   { key: "referrer-policy", value: "strict-origin-when-cross-origin" },
   // For the browsers that predate frame-ancestors and still read this.
   { key: "x-frame-options", value: "DENY" },
-  // Nothing here uses a device. Playing a bout's video is the one capability
-  // that is asked for, and only by this origin.
-  {
-    key: "permissions-policy",
-    value: [
-      "accelerometer=()",
-      "autoplay=(self)",
-      "camera=()",
-      "display-capture=()",
-      "encrypted-media=()",
-      "fullscreen=(self)",
-      "geolocation=()",
-      "gyroscope=()",
-      "magnetometer=()",
-      "microphone=()",
-      "midi=()",
-      "payment=()",
-      "usb=()",
-    ].join(", "),
-  },
+  // Nothing here uses a device, except the face-off below. Playing a bout's
+  // video is the one capability every page asks for, and only by this origin.
+  { key: "permissions-policy", value: permissionsPolicy() },
 ];
 
 /**
@@ -124,6 +146,14 @@ const nextConfig: NextConfig = {
   // The dev overlay badge would otherwise be burned into every captured frame
   // by the mp4 exporter, which screenshots the running dev server.
   devIndicators: false,
+  turbopack: {
+    resolveAlias: {
+      // TensorFlow.js, inside the face-off's card tracker, requires "fs" on a
+      // branch that only runs under Node. Browser bundles only; the server
+      // never loads it.
+      fs: { browser: "./scripts/stubs/empty.js" },
+    },
+  },
   images: {
     // Cloudflare's image resizing is bound separately, and every asset this app
     // serves is already optimised by scripts/prepare-assets.mjs.
@@ -166,11 +196,13 @@ const nextConfig: NextConfig = {
         source: "/:path((?!media/).*)",
         headers: securityHeaders,
       },
+      { source: "/e/:slug/face-off", headers: faceOffHeaders },
       // The public reading surfaces, for a reader who is not signed in. Nothing
       // else: not the QR card, not /promoter, /f, /render or /api — three of
       // those are behind a credential and the fourth writes.
       { source: "/e/:slug", missing: ANONYMOUS, headers: programmeCache },
       { source: "/e/:slug/f/:fighter", missing: ANONYMOUS, headers: programmeCache },
+      { source: "/e/:slug/face-off", missing: ANONYMOUS, headers: programmeCache },
       // The shows list and a fighter's permanent page go behind the same rule
       // for the same reason, and the reasoning about a cookie holds identically:
       // both are published-only with no viewer in the question at all, so with
