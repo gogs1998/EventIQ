@@ -10,6 +10,7 @@ import { TapePlayer } from "@/components/sequence/TapePlayer";
 import { track } from "@/lib/analytics";
 import { fighterOf, fighterSponsors, sponsorOf, type Card } from "@/lib/card";
 import { WITHDRAWN } from "@/lib/copy";
+import { hasFaceOff } from "@/lib/face-off";
 import { cx } from "@/lib/cx";
 import {
   boutBillingLabel,
@@ -330,6 +331,21 @@ export function BoutCard({
           </svg>
         </div>
       </button>
+
+      {/* Outside the button: a link inside a control that toggles the panel
+          would be two targets in one tap. Only where both fighters have a
+          picture, the same rule the face-off page stages bouts by. */}
+      {hasFaceOff(card, bout) ? (
+        <div className="-mt-1 px-4 pb-3">
+          <Link
+            href={`/e/${card.event.slug}/face-off?bout=${bout.number}`}
+            className="label hover:text-chalk inline-flex items-center gap-1.5 transition-colors"
+          >
+            Face-off
+            <span aria-hidden>›</span>
+          </Link>
+        </div>
+      ) : null}
 
       {open ? (
         <div id={panelId} className="anim-rise border-hairline grid gap-5 border-t p-4">

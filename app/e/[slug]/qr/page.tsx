@@ -4,6 +4,7 @@ import { QrCode } from "@/components/QrCode";
 import { SponsorLockup } from "@/components/SponsorLockup";
 import { showSponsors } from "@/lib/card";
 import { tableCardNote } from "@/lib/copy";
+import { faceOffTargetFor } from "@/lib/face-off";
 import { formatEventDateShort } from "@/lib/tape";
 import { visibleCardFor } from "@/lib/visibility";
 
@@ -101,6 +102,14 @@ export default async function QrPage({ params }: PageProps<"/e/[slug]/qr">) {
         >
           Open the programme
         </a>
+        {faceOffTargetFor(event.slug) ? (
+          <a
+            href={`/e/${event.slug}/face-off/card`}
+            className="border-hairline hover:border-chalk/40 label border px-4 py-2.5 transition-colors"
+          >
+            Face-off card
+          </a>
+        ) : null}
       </div>
     </main>
   );
