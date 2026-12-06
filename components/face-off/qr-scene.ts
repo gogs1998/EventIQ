@@ -13,12 +13,13 @@
  */
 import * as THREE from "three";
 import { buildBust, type Bust } from "@/components/face-off/bust";
+import { appFonts } from "@/components/face-off/canvas";
 import { Compositor } from "@/components/face-off/compositor";
 import {
   ART_HALF,
   COLOURS,
-  loadFonts,
   namePlate,
+  storyCard,
   surnameWall,
   tableArt,
   tapePanel,
@@ -29,6 +30,7 @@ import {
 import type { FaceOffBout } from "@/lib/face-off";
 import {
   arenaAt,
+  arenaScale,
   BUST_HEIGHT,
   cornerX,
   glitchAt,
@@ -52,7 +54,8 @@ const FENCE_HEIGHT = 0.85;
 const SPOT_HEIGHT = 4.8;
 const MAX_TAPE_ROWS = 3;
 
-export type FrameResult = { arena: Arena; seconds: number };
+export type FrameResult = { arena: Arena; seconds: number; running: boolean };
+export type ArenaPick = Corner | "versus" | null;
 
 /** Light that adds to what is behind it and never darkens it, nor eats the camera picture. */
 function additive(material: THREE.ShaderMaterial) {
@@ -295,7 +298,7 @@ const versusFragment = /* glsl */ `
   void main() {
     vec4 c = texture2D(map, vUv);
     float flicker = 0.93 + 0.07 * sin(time * 23.0) * sin(time * 5.3);
-    gl_FragColor = vec4(c.rgb * 1.5 * flicker, c.a * strength);
+    gl_FragColor = vec4(c.rgb * 1.15 * flicker, c.a * strength);
   }
 `;
 
@@ -413,6 +416,7 @@ type Cast = {
   plates: Corners<THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>>;
   tape: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial> | null;
   layout: TapeLayout | null;
+  stories: Corners<THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>>;
   art: THREE.Texture;
   sponsor: boolean;
 };
@@ -440,12 +444,18 @@ export class QrScene {
   private fonts: Promise<Fonts> | null = null;
   private entranceStart: number | null = null;
   private pendingEntrance = false;
+  /** Screen width over picture height in camera mode; null on the on-screen stage, which is built at full size. */
+  private fit: number | null = null;
   private frozen: number | null = null;
   private readonly reducedMotion: boolean;
   private tape: { video: HTMLVideoElement; mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; shown: number; want: boolean } | null = null;
   private readonly inverse = new THREE.Matrix4();
   private readonly eye = new THREE.Vector3();
   private loading = 0;
+  private selected: Corner | null = null;
+  private readonly focus: Corners<number> = { red: 0, blue: 0 };
+  private lastNow = 0;
+  private readonly raycaster = new THREE.Raycaster();
 
   constructor(canvas: HTMLCanvasElement) {
     this.compositor = new Compositor(canvas);
@@ -619,7 +629,7 @@ export class QrScene {
   /** Builds the bout's fighters and type, and starts the entrance again once they are ready. */
   async setBout(bout: FaceOffBout, eventName: string): Promise<void> {
     const ticket = ++this.loading;
-    this.fonts ??= loadFonts();
+    this.fonts ??= appFonts();
     const fonts = await this.fonts;
     const renderer = this.renderer;
     const [red, blue] = await Promise.all([
@@ -634,7 +644,7 @@ export class QrScene {
     const group = new THREE.Group();
     const wall = (corner: Corner) => {
       const panel = surnameWall(bout[corner], fonts, renderer);
-      const width = 2.3;
+      const width = 2.05;
       const mesh = new THREE.Mesh(
         new THREE.PlaneGeometry(width, width / panel.aspect),
         additive(shader(wallFragment, { map: { value: panel.map }, strength: { value: 0 }, time: { value: 0 }, flash: { value: 0 } }, textVertex)),
@@ -681,8 +691,22 @@ export class QrScene {
       tape.renderOrder = 11;
       group.add(tape);
     }
+    const story = (corner: Corner) => {
+      const panel = storyCard(bout[corner], fonts, renderer);
+      const width = 2.1;
+      const material = shader(plateFragment, { map: { value: panel.map }, reveal: { value: 0 }, fromRight: { value: corner === "red" ? 0 : 1 }, time: { value: 0 } }, textVertex);
+      material.transparent = true;
+      material.depthWrite = false;
+      material.depthTest = false;
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, width / panel.aspect), material);
+      mesh.renderOrder = 20;
+      mesh.visible = false;
+      group.add(mesh);
+      return mesh;
+    };
     for (const bust of [red, blue]) group.add(bust.group);
     const cast: Cast = {
+      stories: { red: story("red"), blue: story("blue") },
       group,
       busts: { red, blue },
       walls: { red: wall("red"), blue: wall("blue") },
@@ -703,6 +727,9 @@ export class QrScene {
       previous.art.dispose();
     }
     this.cast = cast;
+    this.selected = null;
+    this.focus.red = 0;
+    this.focus.blue = 0;
     this.stage.add(group);
     this.compositor.setArt(cast.art, ART_HALF);
     this.pendingEntrance = true;
@@ -757,6 +784,59 @@ export class QrScene {
     this.tape = null;
   }
 
+  /**
+   * What is under a point on the canvas (in its CSS pixels): a fighter, the
+   * "V", or nothing. Only once they are there to be tapped.
+   */
+  pick(x: number, y: number): ArenaPick {
+    const cast = this.cast;
+    if (!cast || !this.anchor.visible || !this.stage.visible) return null;
+    const ndc = new THREE.Vector2((x / this.compositor.width) * 2 - 1, 1 - (y / this.compositor.height) * 2);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const targets: { object: THREE.Object3D; pick: ArenaPick }[] = [
+      { object: cast.busts.red.group, pick: "red" },
+      { object: cast.busts.blue.group, pick: "blue" },
+      { object: this.versusGlow, pick: "versus" },
+    ];
+    let best: { distance: number; pick: ArenaPick } | null = null;
+    for (const target of targets) {
+      const hit = this.raycaster.intersectObject(target.object, true)[0];
+      if (hit && (!best || hit.distance < best.distance)) best = { distance: hit.distance, pick: target.pick };
+    }
+    return best?.pick ?? null;
+  }
+
+  /** Brings a fighter forward with their story beside them, or puts them back. */
+  select(corner: Corner | null) {
+    this.selected = corner;
+  }
+
+  get selection(): Corner | null {
+    return this.selected;
+  }
+
+  /**
+   * The frame just drawn, as a picture: the camera and the hologram together,
+   * cropped to what the screen shows. Drawn again first, in the same task, so
+   * the drawing buffer is still there to be read.
+   */
+  capture(now: number, present: number, crop: { x: number; y: number; width: number; height: number }): HTMLCanvasElement {
+    this.render(now, present);
+    const source = this.renderer.domElement;
+    const scale = source.width / this.compositor.width;
+    const out = document.createElement("canvas");
+    out.width = Math.round(crop.width * scale);
+    out.height = Math.round(crop.height * scale);
+    out.getContext("2d")!.drawImage(source, crop.x * scale, crop.y * scale, out.width, out.height, 0, 0, out.width, out.height);
+    return out;
+  }
+
+  /** See `fit`. */
+  setFit(visibleAspect: number | null) {
+    this.fit = visibleAspect;
+    if (visibleAspect === null) this.stage.scale.setScalar(1);
+  }
+
   /** Starts the entrance again the next time the stage is visible. */
   replay() {
     this.pendingEntrance = true;
@@ -768,12 +848,26 @@ export class QrScene {
     if (this.pendingEntrance && present > 0 && this.cast) {
       this.pendingEntrance = false;
       this.entranceStart = now;
+      if (this.fit !== null) {
+        // Measured to the fighters' chests rather than the card: seen from
+        // above they stand up towards the phone and look bigger than the code.
+        const e = this.anchor.matrix.elements;
+        const depthAt = (height: number) => -(e[14]! + e[10]! * height);
+        const first = arenaScale(depthAt(0), this.camera.fov, this.fit);
+        this.stage.scale.setScalar(arenaScale(depthAt(BUST_HEIGHT * 0.35 * first), this.camera.fov, this.fit));
+      }
     }
     const running = this.entranceStart === null ? 0 : (now - this.entranceStart) / 1000;
     const seconds = this.frozen ?? (this.reducedMotion ? 99 : running);
     const a = arenaAt(seconds);
     const time = this.reducedMotion ? 0 : (this.frozen ?? now / 1000);
     const visible = present > 0.001 && this.anchor.visible && !!this.cast;
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastNow) / 1000));
+    this.lastNow = now;
+    for (const corner of ["red", "blue"] as const) {
+      const want = this.selected === corner ? 1 : 0;
+      this.focus[corner] += (want - this.focus[corner]) * (1 - Math.exp(-dt * 7));
+    }
 
     this.scene.updateMatrixWorld();
     this.inverse.copy(this.stage.matrixWorld).invert();
@@ -802,8 +896,9 @@ export class QrScene {
       // The spotlights swing in from outside the cage and settle on each corner.
       const s = this.spots[corner];
       const swing = (1 - a.spots) * 1.1 * side;
-      s.group.position.set(x * 0.55 + side * 0.3, SPOT_HEIGHT, 0.9);
-      const target = new THREE.Vector3(x + swing * 2.2, 0, swing * 0.8);
+      // Hung behind and above the fighters, so a beam never passes near the phone.
+      s.group.position.set(x * 0.8 + side * 0.6, SPOT_HEIGHT, -2.2);
+      const target = new THREE.Vector3(x + swing * 2.2, 0, 0.2 + Math.abs(swing) * 0.8);
       const dir = target.sub(s.group.position).normalize();
       s.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir);
       s.material.uniforms.strength!.value = Math.min(1, a.spots * 1.4) * (0.22 + 0.06 * Math.sin(time * 1.3 + side)) * P;
@@ -846,20 +941,28 @@ export class QrScene {
         const idle = idleMotion(time, corner);
         const reveal = corner === "red" ? a.red : a.blue;
         bust.group.position.set(x, 0, 0);
-        bust.group.rotation.y = -side * TURN_IN * a.turn;
+        // A phone looks down on a table card from well above, and a bust stood
+        // bolt upright is then mostly the top of a head. Each one leans back,
+        // its face turned up towards the phone, so the faces meet the eye.
+        const elevation = Math.atan2(this.eye.y, Math.hypot(this.eye.x, this.eye.z));
+        const tilt = Math.min(0.7, Math.max(0, (elevation - 0.2) * 0.85));
+        bust.group.rotation.set(-tilt, -side * TURN_IN * a.turn, 0, "YXZ");
         const u = bust.material.uniforms;
         u.time!.value = time;
         u.reveal!.value = reveal;
         u.glitch!.value = this.reducedMotion ? 0 : glitchAt(seconds, corner);
-        u.opacity!.value = P;
+        const other = corner === "red" ? "blue" : "red";
+        u.opacity!.value = P * (1 - 0.65 * this.focus[other]);
+        u.stepIn!.value = this.focus[corner];
+        u.boost!.value = this.focus[corner];
         u.breath!.value = idle.breath;
         u.lean!.value = idle.lean * a.push;
         u.sway!.value = idle.sway;
 
         const wall = cast.walls[corner];
         const slam = a.walls;
-        wall.position.set(side * 1.25, 1.75, -1.75);
-        wall.rotation.y = -side * 0.22;
+        wall.position.set(side * 1.04, 2.05, -1.6);
+        wall.rotation.y = -side * 0.18;
         wall.scale.setScalar(1 + (1 - Math.min(slam, 1)) * 0.5);
         wall.material.uniforms.strength!.value = Math.min(1, slam) * 0.95 * P;
         wall.material.uniforms.flash!.value = Math.max(0, 1 - Math.abs(slam - 1) * 6) * (seconds < 3.6 ? 1 : 0);
@@ -872,12 +975,27 @@ export class QrScene {
         plate.material.uniforms.time!.value = time;
         plate.visible = a.plates > 0;
       }
+      for (const corner of ["red", "blue"] as const) {
+        const story = cast.stories[corner];
+        const f = this.focus[corner];
+        story.visible = f > 0.01;
+        if (!story.visible) continue;
+        // Beside the fighter who was tapped, over the other one's corner, facing the phone.
+        const side = corner === "red" ? 1 : -1;
+        story.position.set(side * 0.7, 1.15, 1.1);
+        const dx = this.eye.x - side * 0.7;
+        const dz = this.eye.z - 1.1;
+        story.rotation.set(-Math.atan2(this.eye.y - 1.15, Math.hypot(dx, dz)), Math.atan2(dx, dz), 0, "YXZ");
+        story.material.uniforms.reveal!.value = f;
+        story.material.uniforms.time!.value = time;
+      }
       if (cast.tape && cast.layout) {
         const height = 1.22 / cast.layout.aspect;
         cast.tape.position.set(0, 0.06 + height / 2, 0.95);
         cast.tape.rotation.set(-0.18, 0, 0);
         const u = cast.tape.material.uniforms;
-        u.reveal!.value = Math.min(1, a.tape * 3);
+        // Stepped back out of the way while a fighter's story is open.
+        u.reveal!.value = Math.min(1, a.tape * 3) * (1 - Math.max(this.focus.red, this.focus.blue));
         const reveals = u.rowReveal!.value as number[];
         for (let i = 0; i < MAX_TAPE_ROWS; i++) reveals[i] = tapeRow(seconds, i);
         u.time!.value = time;
@@ -896,7 +1014,7 @@ export class QrScene {
 
     // Points are sized in the scene target's pixels.
     const targetHeight = this.renderer.getDrawingBufferSize(new THREE.Vector2()).y * 0.75;
-    const pointScale = targetHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    const pointScale = (targetHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360))) * this.stage.scale.x;
     for (const points of [this.risers.red, this.risers.blue, this.spots.red.haze, this.spots.blue.haze]) {
       (points.material as THREE.ShaderMaterial).uniforms.pointScale!.value = pointScale;
     }
@@ -935,7 +1053,7 @@ export class QrScene {
       shake,
       chroma: shake.strength * 4 + glitch * 1.5,
     });
-    return { arena: a, seconds };
+    return { arena: a, seconds, running: visible && this.entranceStart !== null && this.frozen === null };
   }
 
   dispose() {

@@ -175,7 +175,7 @@ const compositeFragment = /* glsl */ `
     vec2 pb = p - poolBlue.xy;
     light += redColour * poolRed.z * (exp(-dot(pr, pr) * 2.6) * 0.9 + exp(-dot(pr, pr) * 0.7) * 0.25);
     light += blueColour * poolBlue.z * (exp(-dot(pb, pb) * 2.6) * 0.9 + exp(-dot(pb, pb) * 0.7) * 0.25);
-    light += vec3(1.0, 0.9, 0.7) * poolCentre * exp(-dot(p, p) * 1.2) * 0.5;
+    light += vec3(1.0, 0.9, 0.7) * poolCentre * exp(-dot(p, p) * 2.5) * 0.3;
     return light;
   }
 
@@ -188,7 +188,9 @@ const compositeFragment = /* glsl */ `
 
     vec3 base = hasVideo > 0.5 ? texture2D(tVideo, uv).rgb : virtualTable(p, q.z > 0.0);
     float luma = dot(base, vec3(0.299, 0.587, 0.114));
-    vec3 night = mix(vec3(luma), base, 0.5) * vec3(0.72, 0.84, 1.1) * 0.26;
+    // The house lights down: cooler, flatter, and the highlights crushed hardest,
+    // so a white card in the dark does not outshine the light falling on it.
+    vec3 night = mix(vec3(luma), base, 0.5) * vec3(0.72, 0.84, 1.1) * 0.3 / (1.0 + luma * 1.6);
     vec2 v = vUv - 0.5;
     float vignette = 1.0 - dot(v, v) * 1.6 * lights;
     vec3 colour = mix(base, night, lights) * vignette;
@@ -197,22 +199,27 @@ const compositeFragment = /* glsl */ `
       vec3 light = tableLight(p) * present;
       // Light lands on the table in proportion to how pale it is, up to a
       // point: a white card would otherwise flare into a blank slab.
-      colour += min(base, vec3(0.45)) * light * 1.9 + light * 0.05;
+      colour += min(base, vec3(0.3)) * light * 1.9 + light * 0.05;
       vec2 sr = (p - vec2(shadows.x, 0.0)) * vec2(1.3, 2.4);
       vec2 sb = (p - vec2(shadows.y, 0.0)) * vec2(1.3, 2.4);
       colour *= 1.0 - shadowStrength * 0.6 * (exp(-dot(sr, sr) * 3.0) + exp(-dot(sb, sb) * 3.0));
 
-      // The projector lens over the code, once the room is dark.
-      float lensEdge = octagon(p, 0.7);
+      // The projector lens over the code, once the room is dark: dark glass
+      // with light welling up in it, and a shadow round it so the card it sits
+      // on drops back into the table rather than standing out as a pale slab.
+      float lensEdge = octagon(p, 0.78);
+      colour *= 1.0 - 0.75 * lens * exp(-max(lensEdge, 0.0) * 3.5);
       float onLens = (1.0 - smoothstep(-0.01, 0.01, lensEdge)) * lens;
       vec2 artUv = vec2(0.5 + p.x / (2.0 * artHalf), 0.5 - p.y / (2.0 * artHalf));
       float initials = texture2D(tArt, artUv).a;
       float r = length(p);
-      vec3 glass = vec3(0.02, 0.025, 0.035) + gold * (0.5 * exp(-abs(lensEdge) * 40.0) + 0.35 * smoothstep(0.03, 0.0, abs(r - 0.5)) + 0.25 * smoothstep(0.02, 0.0, abs(r - 0.36)));
-      glass += gold * initials * (0.8 + 0.2 * sin(time * 2.0));
-      glass += vec3(1.0, 0.92, 0.75) * exp(-r * r * 30.0) * 0.6;
-      colour = mix(colour, glass, onLens * 0.96);
-      colour += gold * exp(-max(lensEdge, 0.0) * 18.0) * lens * 0.35 * step(0.0, lensEdge);
+      float ripple = 0.5 + 0.5 * sin(r * 40.0 - time * 3.0);
+      vec3 glass = vec3(0.03, 0.035, 0.06) + vec3(1.0, 0.85, 0.55) * exp(-r * r * 9.0) * (0.35 + 0.1 * ripple);
+      glass += gold * (0.9 * exp(-abs(lensEdge) * 45.0) + 0.45 * smoothstep(0.025, 0.0, abs(r - 0.56)) + 0.3 * smoothstep(0.018, 0.0, abs(r - 0.4)));
+      glass += gold * 0.12 * step(0.5, fract(atan(p.y, p.x) * 3.8197 + time * 0.2)) * smoothstep(0.03, 0.0, abs(r - 0.66));
+      glass += gold * initials * (0.85 + 0.15 * sin(time * 2.0));
+      colour = mix(colour, glass, onLens);
+      colour += gold * exp(-max(lensEdge, 0.0) * 14.0) * lens * 0.3 * step(0.0, lensEdge);
 
       // Lock-on: brackets clamping onto the code, and a scan line down it.
       float s = 0.5 + 0.06 + 0.25 * (1.0 - clamp(brackets, 0.0, 1.2));

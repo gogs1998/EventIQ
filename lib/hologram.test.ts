@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   ARENA_BEATS,
   ARENA_SECONDS,
+  ARENA_SPAN,
+  arenaScale,
   arenaAt,
   barShares,
+  beatsBetween,
+  beatTimes,
   boxBlur,
   BUST_HEIGHT,
   BUST_MAX_WIDTH,
@@ -19,6 +23,7 @@ import {
   reliefDepth,
   SHAKE_PX,
   shakeAt,
+  storyLines,
   tapeRow,
 } from "@/lib/hologram";
 
@@ -262,5 +267,59 @@ describe("initialsOf", () => {
     expect(initialsOf("  ")).toBe("");
     expect(initialsOf("Fight Night at the Ápollo Rooms")).toBe("FNA");
     expect(initialsOf("2025")).toBe("2025");
+  });
+});
+
+describe("arenaScale", () => {
+  it("fills the visible width at the distance the phone is held", () => {
+    const s = arenaScale(6, 60, 0.5);
+    const visible = 2 * 6 * Math.tan(Math.PI / 6) * 0.5;
+    expect(s * ARENA_SPAN).toBeCloseTo(visible * 0.88);
+  });
+
+  it("grows with distance, within bounds, and is 1 when it cannot say", () => {
+    expect(arenaScale(8, 60, 0.5)).toBeGreaterThan(arenaScale(4, 60, 0.5));
+    expect(arenaScale(0.5, 60, 0.5)).toBe(0.3);
+    expect(arenaScale(500, 60, 0.5)).toBe(1.4);
+    expect(arenaScale(0, 60, 0.5)).toBe(1);
+    expect(arenaScale(Number.NaN, 60, 0.5)).toBe(1);
+  });
+});
+
+describe("beats", () => {
+  it("plays each beat once as the entrance passes it", () => {
+    const all: string[] = [];
+    for (let t = -0.016; t < 6; t += 0.016) all.push(...beatsBetween(t, t + 0.016, 3));
+    expect(all.filter((b) => b === "lock")).toHaveLength(1);
+    expect(all.filter((b) => b === "tick")).toHaveLength(3);
+    expect(all.indexOf("red")).toBeLessThan(all.indexOf("blue"));
+    expect(all.indexOf("slam")).toBeLessThan(all.indexOf("versus"));
+  });
+
+  it("passes nothing going backwards, when the entrance starts again", () => {
+    expect(beatsBetween(5, 0.1, 3)).toEqual([]);
+  });
+
+  it("has no tick for a tape with no rows", () => {
+    expect(beatTimes(0).some((b) => b.beat === "tick")).toBe(false);
+  });
+});
+
+describe("storyLines", () => {
+  it("says only what was stated", () => {
+    expect(storyLines({})).toEqual({ facts: [] });
+    expect(storyLines({ gym: "Iron Den" }).facts).toEqual([{ label: "Gym", value: "Iron Den" }]);
+  });
+
+  it("cuts a long bio at a word and marks the cut", () => {
+    const bio = "word ".repeat(80);
+    const story = storyLines({ bio }, 50);
+    expect(story.bio!.length).toBeLessThanOrEqual(51);
+    expect(story.bio!.endsWith("…")).toBe(true);
+    expect(story.bio).not.toMatch(/ …$/);
+  });
+
+  it("keeps a short bio whole", () => {
+    expect(storyLines({ bio: "  Fights for  the gym.  " }).bio).toBe("Fights for the gym.");
   });
 });

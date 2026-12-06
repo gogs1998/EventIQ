@@ -407,9 +407,9 @@ export function photoMask(width: number, height: number): Float32Array {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const u = (x + 0.5) / width - 0.5;
-      const v = (y + 0.5) / height - 0.45;
-      const r = Math.hypot(u / 0.46, v / 0.6);
-      mask[y * width + x] = 1 - easeInCubic(clamp((r - 0.62) / 0.38, 0, 1));
+      const v = (y + 0.5) / height - 0.42;
+      const r = Math.hypot(u / 0.4, v / 0.58);
+      mask[y * width + x] = 1 - easeInCubic(clamp((r - 0.5) / 0.45, 0, 1));
     }
   }
   return mask;
@@ -436,4 +436,75 @@ export function initialsOf(name: string): string {
     else if (/[\p{L}]/u.test(word)) letters += word.match(/[\p{L}]/u)![0]!.toUpperCase();
   }
   return letters.slice(0, 3) + number.slice(0, 4);
+}
+
+/** The span the arena is composed to fill across the screen: both corners and their plates. */
+export const ARENA_SPAN = 3.4;
+
+/**
+ * How big to build the arena for a phone held this far from the code, so the
+ * fighters fill the screen rather than overflowing it or standing as specks.
+ * Chosen once as the entrance starts and then left alone: a hologram that
+ * grew as the phone came closer would not feel like a thing on the table.
+ *
+ * `distance` is in code widths; `visibleAspect` is the screen's width over
+ * the camera picture's height, since a cover-fitted picture runs off the
+ * sides of a phone held upright.
+ */
+export function arenaScale(distance: number, verticalFovDeg: number, visibleAspect: number): number {
+  if (!(distance > 0) || !(verticalFovDeg > 0) || !(visibleAspect > 0)) return 1;
+  const visibleWidth = 2 * distance * Math.tan((verticalFovDeg * Math.PI) / 360) * visibleAspect;
+  return clamp((visibleWidth * 0.88) / ARENA_SPAN, 0.3, 1.4);
+}
+
+export type Beat = "lock" | "scan" | "lightsDown" | "riser" | "red" | "blue" | "slam" | "tick" | "versus";
+
+/** When each sound lands: the entrance's beats, and a tick for each row of the tape. */
+export function beatTimes(rows: number): { at: number; beat: Beat }[] {
+  const beats: { at: number; beat: Beat }[] = [
+    { at: ARENA_BEATS.lock, beat: "lock" },
+    { at: ARENA_BEATS.scan, beat: "scan" },
+    { at: ARENA_BEATS.lightsDown, beat: "lightsDown" },
+    { at: ARENA_BEATS.riser, beat: "riser" },
+    { at: ARENA_BEATS.red, beat: "red" },
+    { at: ARENA_BEATS.blue, beat: "blue" },
+    { at: ARENA_BEATS.slam, beat: "slam" },
+    { at: ARENA_BEATS.versus, beat: "versus" },
+  ];
+  for (let i = 0; i < rows; i++) beats.push({ at: TAPE_START + i * TAPE_ROW_GAP + 0.05, beat: "tick" });
+  return beats.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * The beats passed between two moments of the entrance, for the sound to
+ * play. Going backwards — the entrance starting again — passes nothing; the
+ * next frame starts counting from the new beginning.
+ */
+export function beatsBetween(from: number, to: number, rows: number): Beat[] {
+  if (to <= from) return [];
+  return beatTimes(rows)
+    .filter((beat) => (from < 0 ? beat.at >= 0 : beat.at > from) && beat.at <= to)
+    .map((beat) => beat.beat);
+}
+
+/**
+ * What a fighter's card says when they are tapped: where they fight out of,
+ * and the reason to root for them in their own words, cut at a word so it
+ * fits on glass. Only what was stated, and a fighter who stated little gets a
+ * shorter card, never a card listing what is missing.
+ */
+export function storyLines(
+  fighter: { gym?: string; hometown?: string; record?: string; bio?: string },
+  maxBio = 150,
+): { facts: { label: string; value: string }[]; bio?: string } {
+  const facts: { label: string; value: string }[] = [];
+  if (fighter.record) facts.push({ label: "Record", value: fighter.record });
+  if (fighter.gym) facts.push({ label: "Gym", value: fighter.gym });
+  if (fighter.hometown) facts.push({ label: "From", value: fighter.hometown });
+  const text = fighter.bio?.replace(/\s+/g, " ").trim();
+  if (!text) return { facts };
+  if (text.length <= maxBio) return { facts, bio: text };
+  const cut = text.slice(0, maxBio);
+  const space = cut.lastIndexOf(" ");
+  return { facts, bio: `${(space > maxBio * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…` };
 }

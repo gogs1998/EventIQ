@@ -10,6 +10,7 @@
  * soft oval rather than as a rectangle, so it never stands up as a picture frame.
  */
 import * as THREE from "three";
+import { loadImage } from "@/components/face-off/canvas";
 import { bustSize, contentBox, hasCutout, photoMask, reliefDepth } from "@/lib/hologram";
 import type { Corner } from "@/lib/types";
 
@@ -22,6 +23,7 @@ const DEPTH = 0.3;
 
 const vertex = /* glsl */ `
   attribute float aDepth;
+  attribute vec3 aSmoothNormal;
   uniform float height;
   uniform float breath;
   uniform float lean;
@@ -31,6 +33,7 @@ const vertex = /* glsl */ `
   varying float vY;
   varying float vDepth;
   varying vec3 vNormal;
+  varying vec3 vSmooth;
   varying vec3 vView;
   void main() {
     vec3 p = position;
@@ -48,6 +51,7 @@ const vertex = /* glsl */ `
     vDepth = aDepth;
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     vNormal = normalize(normalMatrix * normal);
+    vSmooth = normalize(normalMatrix * aSmoothNormal);
     vView = -mv.xyz;
     gl_Position = projectionMatrix * mv;
   }
@@ -68,6 +72,7 @@ const fragment = /* glsl */ `
   varying float vY;
   varying float vDepth;
   varying vec3 vNormal;
+  varying vec3 vSmooth;
   varying vec3 vView;
 
   float hash(float n) { return fract(sin(n * 91.3458) * 47453.5453); }
@@ -91,7 +96,10 @@ const fragment = /* glsl */ `
 
     vec3 n = normalize(vNormal);
     vec3 v = normalize(vView);
-    float facing = abs(dot(n, v));
+    // Edges are judged across the bust, not up and down it: from above, the
+    // underside of a jaw turns away from the eye too, and treating that as an
+    // edge put a see-through mask of the corner's colour over every face.
+    float facing = abs(dot(normalize(vSmooth * vec3(1.0, 0.3, 1.0)), v));
     // Where the relief turns away from the eye the silhouette thins out
     // rather than showing stretched texture.
     alpha *= smoothstep(0.08, 0.38, facing);
@@ -107,7 +115,7 @@ const fragment = /* glsl */ `
     // The relief lit from above the far corner, so the sculpture reads as one.
     vec3 key = normalize(vec3(0.0, 0.6, 0.8));
     colour *= 0.7 + 0.32 * max(dot(n, key), 0.0) + 0.08 * vDepth;
-    float fresnel = pow(1.0 - facing, 2.2);
+    float fresnel = pow(1.0 - facing, 3.0);
     colour += rim * fresnel * 1.1;
     colour += rim * (1.0 - dissolve) * 0.35;
     // Fine scan lines across the screen, drifting upwards, and a breath of
@@ -134,16 +142,6 @@ export type Bust = {
   height: number;
   dispose(): void;
 };
-
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.decoding = "async";
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error(`Could not load ${src}`));
-    image.src = src;
-  });
-}
 
 function sample(values: Float32Array, width: number, height: number, u: number, v: number): number {
   const x = Math.min(Math.max(u * width - 0.5, 0), width - 1);
@@ -184,12 +182,16 @@ export async function buildBust(src: string, corner: Corner, rim: THREE.Color, r
   box.x1 = Math.min(1, box.x1 + margin);
   box.y0 = Math.max(0, box.y0 - margin);
   const depth = reliefDepth({ alpha, luminance, width: aw, height: ah, openFoot: cutout });
+  // The silhouette's rounding alone: what the rim light follows, so a nose or
+  // a brow does not catch the corner's colour as though it were an edge.
+  const smooth = reliefDepth({ alpha, luminance, width: aw, height: ah, openFoot: cutout, detail: 0 });
   const size = bustSize(((box.x1 - box.x0) * aw) / ((box.y1 - box.y0) * ah));
 
   const geometry = new THREE.PlaneGeometry(size.width, size.height, GRID_X, GRID_Y);
   const position = geometry.attributes.position as THREE.BufferAttribute;
   const uv = geometry.attributes.uv as THREE.BufferAttribute;
   const depthAttribute = new Float32Array(position.count);
+  const smoothZ = new Float32Array(position.count);
   for (let i = 0; i < position.count; i++) {
     const u = uv.getX(i);
     const v = uv.getY(i);
@@ -198,11 +200,18 @@ export async function buildBust(src: string, corner: Corner, rim: THREE.Color, r
     const tv = box.y1 - v * (box.y1 - box.y0);
     const d = sample(depth, aw, ah, tu, tv);
     depthAttribute[i] = d;
+    smoothZ[i] = sample(smooth, aw, ah, tu, tv) * DEPTH * size.width;
     position.setZ(i, d * DEPTH * size.width);
     position.setY(i, position.getY(i) + size.height / 2);
     uv.setXY(i, tu, 1 - tv);
   }
   geometry.setAttribute("aDepth", new THREE.BufferAttribute(depthAttribute, 1));
+  const detailed = Float32Array.from(position.array as Float32Array);
+  for (let i = 0; i < position.count; i++) position.setZ(i, smoothZ[i]!);
+  geometry.computeVertexNormals();
+  geometry.setAttribute("aSmoothNormal", (geometry.attributes.normal as THREE.BufferAttribute).clone());
+  (position.array as Float32Array).set(detailed);
+  position.needsUpdate = true;
   geometry.computeVertexNormals();
 
   const map = new THREE.Texture(image);

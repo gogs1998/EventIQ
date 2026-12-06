@@ -7,7 +7,8 @@
  * sponsor's name is set in our type, never generated as artwork.
  */
 import * as THREE from "three";
-import { barShares, initialsOf } from "@/lib/hologram";
+import type { AppFonts } from "@/components/face-off/canvas";
+import { barShares, initialsOf, storyLines } from "@/lib/hologram";
 import type { FaceOffBout, FaceOffFighter } from "@/lib/face-off";
 
 export const COLOURS = {
@@ -20,33 +21,7 @@ export const COLOURS = {
   ash: "#9aa1ad",
 } as const;
 
-export type Fonts = { display: string; sans: string; mono: string };
-
-/** The site's three faces, once they have loaded: Anton, Oswald, Roboto Mono. */
-export async function loadFonts(): Promise<Fonts> {
-  const style = getComputedStyle(document.body);
-  const read = (name: string, fallback: string) => {
-    const value = style.getPropertyValue(name).trim();
-    return value ? `${value}, ${fallback}` : fallback;
-  };
-  const fonts = {
-    display: read("--font-anton", '"Arial Narrow", sans-serif'),
-    sans: read("--font-oswald", '"Helvetica Neue", sans-serif'),
-    mono: read("--font-mono-meta", "monospace"),
-  };
-  try {
-    await Promise.all([
-      document.fonts.load(`100px ${fonts.display}`),
-      document.fonts.load(`500 40px ${fonts.sans}`),
-      document.fonts.load(`italic 40px ${fonts.sans}`),
-      document.fonts.load(`40px ${fonts.mono}`),
-    ]);
-    await document.fonts.ready;
-  } catch {
-    // Drawn in the fallbacks, which is a lesser picture but not a broken one.
-  }
-  return fonts;
-}
+export type Fonts = AppFonts;
 
 function canvas(width: number, height: number) {
   const element = document.createElement("canvas");
@@ -280,6 +255,87 @@ export function tapePanel(bout: FaceOffBout, fonts: Fonts, renderer: THREE.WebGL
   return { map: texture(element, renderer), aspect: W / H, rows };
 }
 
+/** Wraps text into lines no wider than `width`, at most `max` of them. */
+function wrap(context: CanvasRenderingContext2D, text: string, width: number, max: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    const next = line ? `${line} ${word}` : word;
+    if (context.measureText(next).width <= width || !line) line = next;
+    else {
+      lines.push(line);
+      line = word;
+      if (lines.length === max) break;
+    }
+  }
+  if (lines.length < max && line) lines.push(line);
+  return lines;
+}
+
+/**
+ * The card a tapped fighter opens: their name, where they fight out of and
+ * their own words, the reason to root for them. Only what they stated; a
+ * fighter who wrote nothing gets a shorter card, never an empty field.
+ */
+export function storyCard(fighter: FaceOffFighter, fonts: Fonts, renderer: THREE.WebGLRenderer): Panel {
+  const W = 1024;
+  const story = storyLines(fighter);
+  const probe = canvas(1, 1).context;
+  probe.font = `italic 500 46px ${fonts.sans}`;
+  const bio = story.bio ? wrap(probe, `“${story.bio}”`, W - 140, 5) : [];
+  const H = 260 + story.facts.length * 78 + (bio.length ? bio.length * 60 + 50 : 0) + 30;
+  const { element, context } = canvas(W, H);
+  const red = fighter.corner === "red";
+  const colour = red ? COLOURS.red : COLOURS.blue;
+  context.beginPath();
+  context.roundRect(10, 10, W - 20, H - 20, 30);
+  const glass = context.createLinearGradient(0, 0, 0, H);
+  glass.addColorStop(0, "rgba(16,19,26,0.95)");
+  glass.addColorStop(1, "rgba(5,6,9,0.92)");
+  context.fillStyle = glass;
+  context.fill();
+  context.lineWidth = 4;
+  context.strokeStyle = colour;
+  context.stroke();
+
+  context.textBaseline = "alphabetic";
+  context.textAlign = "left";
+  context.fillStyle = colour;
+  context.font = `500 32px ${fonts.mono}`;
+  spaced(context, red ? "RED CORNER" : "BLUE CORNER", 70, 86, 8, "left");
+  context.fillStyle = COLOURS.chalk;
+  const name = fighter.name.toUpperCase();
+  const size = fit(context, name, (s) => `${s}px ${fonts.display}`, 112, W - 140);
+  context.fillText(name, 70, 96 + size);
+  if (fighter.nickname) {
+    context.fillStyle = COLOURS.gold;
+    context.font = `italic 500 44px ${fonts.sans}`;
+    context.fillText(`“${fighter.nickname}”`, 70, 160 + size);
+  }
+  let y = 250;
+  for (const fact of story.facts) {
+    context.font = `500 28px ${fonts.mono}`;
+    context.fillStyle = COLOURS.ash;
+    spaced(context, fact.label.toUpperCase(), 70, y, 6, "left");
+    context.fillStyle = COLOURS.chalk;
+    context.textAlign = "right";
+    fit(context, fact.value, (s) => `500 ${s}px ${fonts.sans}`, 50, W - 420);
+    context.fillText(fact.value, W - 70, y + 4);
+    context.textAlign = "left";
+    y += 78;
+  }
+  if (bio.length) {
+    y += 30;
+    context.fillStyle = COLOURS.chalk;
+    context.font = `italic 500 46px ${fonts.sans}`;
+    for (const line of bio) {
+      context.fillText(line, 70, y);
+      y += 60;
+    }
+  }
+  return { map: texture(element, renderer), aspect: W / H };
+}
+
 /** The gold "V", glowing. */
 export function versusMark(fonts: Fonts, renderer: THREE.WebGLRenderer): Panel {
   const S = 512;
@@ -352,14 +408,14 @@ export function tableArt(eventName: string, sponsor: string | undefined, fonts: 
 
   const title = layer((context) => {
     const text = eventName.toUpperCase();
-    const [x, y] = at(0, 1.78);
-    fit(context, text, (s) => `${s}px ${fonts.display}`, 0.34 * scale, 2.4 * scale);
+    const [x, y] = at(0, 1.55);
+    fit(context, text, (s) => `${s}px ${fonts.display}`, 0.26 * scale, 2.1 * scale);
     context.fillText(text, x, y);
   });
 
   const presented = layer((context) => {
     if (!sponsor) return;
-    const [x, y] = at(0, 2.4);
+    const [x, y] = at(0, 2.05);
     context.font = `500 ${Math.round(0.09 * scale)}px ${fonts.mono}`;
     spaced(context, "PRESENTED BY", x, y - 0.17 * scale, 0.035 * scale, "center");
     fit(context, sponsor.toUpperCase(), (s) => `${s}px ${fonts.display}`, 0.24 * scale, 2.0 * scale);
