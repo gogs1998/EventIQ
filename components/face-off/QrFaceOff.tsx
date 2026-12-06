@@ -2,13 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { BoutSwitcher } from "@/components/face-off/controls";
+import { ArenaSound, rememberedMute } from "@/components/face-off/arena-sound";
 import { CameraFrames, type Frame } from "@/components/face-off/camera-frames";
+import { appFonts, fitText } from "@/components/face-off/canvas";
 import { createReader, type Detection, type QrReader } from "@/components/face-off/qr-detect";
 import { QrScene, stageMatrix } from "@/components/face-off/qr-scene";
 import { cx } from "@/lib/cx";
+import { beatsBetween } from "@/lib/hologram";
 import {
   FACE_OFF_COPY,
   matchShowCode,
+  selfieFileName,
+  selfieStrip,
   type CodeMatch,
   type FaceOffBout,
 } from "@/lib/face-off";
@@ -141,10 +146,15 @@ export default function QrFaceOff({
   const tracking = useRef<Tracking>(freshTracking());
   const modeRef = useRef<Mode>("camera");
   const offset = useRef({ left: 0, top: 0, width: 1, height: 1 });
-  const flags = useRef({ locked: false });
+  const flags = useRef({ locked: false, ready: false });
   const matches = useRef(new Map<string, CodeMatch>());
   const pointer = useRef<{ x: number; y: number; at: number } | null>(null);
   const frameHandler = useRef<((frame: Frame) => void) | null>(null);
+  const sound = useRef<ArenaSound | null>(null);
+  const clock = useRef(-1);
+  const opacityRef = useRef(0);
+  const orbit = useRef({ yaw: 0, elevation: 0, touchedAt: -Infinity });
+  const boutRef = useRef<FaceOffBout | undefined>(undefined);
 
   const [mode, setMode] = useState<Mode>("camera");
   const [live, setLive] = useState(false);
@@ -154,7 +164,13 @@ export default function QrFaceOff({
   const [code, setCode] = useState<CodeMatch | null>(null);
   const [tapeOn, setTapeOn] = useState(false);
   const [debug, setDebug] = useState<string | null>(null);
+  const [muted, setMuted] = useState(rememberedMute);
+  const [busy, setBusy] = useState(false);
+  const [ready, setReady] = useState(false);
   const bout = bouts[index];
+  useEffect(() => {
+    boutRef.current = bout;
+  }, [bout]);
 
   const layout = useCallback(() => {
     const host = root.current;
@@ -178,9 +194,11 @@ export default function QrFaceOff({
       t.assumedF = assumed.f;
       t.k = t.k && t.k.cx === assumed.cx && t.k.cy === assumed.cy ? t.k : assumed;
       scene.resize(width, height, verticalFovDeg(t.k, vh));
+      scene.setFit(W / height);
     } else {
       offset.current = { left: 0, top: 0, width: W, height: H };
       scene.resize(W, H, STAGE_FOV);
+      scene.setFit(null);
     }
     const { left, top, width, height } = offset.current;
     Object.assign(box.style, {
@@ -211,6 +229,8 @@ export default function QrFaceOff({
       scene.setGrid(params.has("grid"));
       const at = params.get("t");
       if (at !== null && Number.isFinite(Number(at))) scene.freeze(Number(at));
+      (window as unknown as { __faceOffFreeze?: (seconds: number | null) => void }).__faceOffFreeze = (seconds) =>
+        scene.freeze(seconds);
     }
     const rawPose = debugging && params.has("raw");
     const debugYaw = debugging && params.get("yaw") !== null ? Number(params.get("yaw")) : null;
@@ -308,8 +328,11 @@ export default function QrFaceOff({
       if (modeRef.current === "screen") {
         const { width, height } = offset.current;
         const seconds = now / 1000;
-        const yaw = debugYaw ?? STAGE_YAW + Math.sin(seconds * 0.3) * 0.22;
-        const elevation = debugElevation ?? STAGE_ELEVATION;
+        // A slow turn of its own, until somebody turns it by hand.
+        const o = orbit.current;
+        const idle = Math.min(1, Math.max(0, (now - o.touchedAt - 4000) / 3000));
+        const yaw = debugYaw ?? STAGE_YAW + o.yaw + Math.sin(seconds * 0.3) * 0.22 * idle;
+        const elevation = debugElevation ?? STAGE_ELEVATION + o.elevation;
         scene.setVideo(null);
         scene.setAnchor(stageMatrix(yaw, elevation, STAGE_FOV, width / height));
       } else {
@@ -320,8 +343,25 @@ export default function QrFaceOff({
         else if (chosen?.pose) scene.setAnchor(modelViewMatrix(chosen.pose));
       }
 
+      opacityRef.current = opacity;
       try {
-        scene.render(now, opacity);
+        const result = scene.render(now, opacity);
+        if (debugging) (window as unknown as { __faceOffClock?: number }).__faceOffClock = result.seconds;
+        // The hints and the camera button wait until there is something to tap.
+        const isReady = result.arena.plates > 0.5 && opacity > 0;
+        if (isReady !== flags.current.ready) setReady((flags.current.ready = isReady));
+        // The sound follows the entrance's own clock, beat by beat.
+        const voice = sound.current;
+        if (voice) {
+          if (!result.running || result.seconds < clock.current) {
+            if (clock.current > 0) voice.hush();
+            clock.current = -1;
+          }
+          if (result.running) {
+            for (const beat of beatsBetween(clock.current, result.seconds, boutRef.current?.rows.length ?? 0)) voice.play(beat);
+            clock.current = result.seconds;
+          }
+        }
       } catch {
         return;
       }
@@ -358,7 +398,12 @@ export default function QrFaceOff({
 
     const onResize = () => layout();
     window.addEventListener("resize", onResize);
+    sound.current = new ArenaSound();
+    // Allowed straight away where the tap that opened this still counts.
+    sound.current.unlock();
     return () => {
+      sound.current?.dispose();
+      sound.current = null;
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", onResize);
       scene.dispose();
@@ -373,6 +418,7 @@ export default function QrFaceOff({
     let cancelled = false;
     setTapeOn(false);
     scene.setTape(null);
+    scene.select(null);
     void scene
       .setBout(bout, eventName)
       .catch(() => {
@@ -471,7 +517,18 @@ export default function QrFaceOff({
   }, [mode]);
 
   function onPointerDown(event: PointerEvent) {
+    sound.current?.unlock();
     pointer.current = { x: event.clientX, y: event.clientY, at: performance.now() };
+  }
+
+  function onPointerMove(event: PointerEvent) {
+    const from = pointer.current;
+    if (!from || mode !== "screen" || (event.target as HTMLElement).closest("button, a")) return;
+    // On the screen stage a drag walks round the fighters.
+    const o = orbit.current;
+    o.yaw = Math.max(-1.1, Math.min(1.1, o.yaw - event.movementX * 0.006));
+    o.elevation = Math.max(-0.3, Math.min(0.45, o.elevation + event.movementY * 0.004));
+    o.touchedAt = performance.now();
   }
 
   function onPointerUp(event: PointerEvent) {
@@ -480,12 +537,90 @@ export default function QrFaceOff({
     if (!from || (event.target as HTMLElement).closest("button, a")) return;
     const dx = event.clientX - from.x;
     const dy = event.clientY - from.y;
-    if (Math.abs(dx) > SWIPE_PX && Math.abs(dx) > Math.abs(dy)) {
+    const quick = performance.now() - from.at < 300;
+    if (Math.abs(dx) > SWIPE_PX && Math.abs(dx) > Math.abs(dy) && (mode === "camera" || quick)) {
       onStep(dx < 0 ? 1 : -1);
       return;
     }
     const staged = mode === "screen" || locked;
-    if (Math.hypot(dx, dy) < 12 && staged && bout?.tape) setTapeOn((on) => !on);
+    const scene = sceneRef.current;
+    const box = wrapper.current?.getBoundingClientRect();
+    if (Math.hypot(dx, dy) >= 12 || !staged || !scene || !box) return;
+    const picked = scene.pick(event.clientX - box.left, event.clientY - box.top);
+    if (picked === "versus") {
+      if (bout?.tape) setTapeOn((on) => !on);
+      return;
+    }
+    if (picked) scene.select(scene.selection === picked ? null : picked);
+    else if (scene.selection) scene.select(null);
+    else if (tapeOn) setTapeOn(false);
+  }
+
+  function toggleSound() {
+    const voice = sound.current;
+    voice?.unlock();
+    const next = !muted;
+    voice?.setMuted(next);
+    setMuted(next);
+  }
+
+  /**
+   * The camera picture and the hologram as one photograph, with the show's
+   * name along the foot, to share or keep. Made on the phone and never sent.
+   */
+  async function captureMoment() {
+    const scene = sceneRef.current;
+    const host = root.current;
+    if (!scene || !host || !bout || busy) return;
+    setBusy(true);
+    try {
+      const { left, top } = offset.current;
+      const shot = scene.capture(performance.now(), opacityRef.current, {
+        x: Math.max(0, -left),
+        y: Math.max(0, -top),
+        width: Math.min(host.clientWidth, offset.current.width),
+        height: Math.min(host.clientHeight, offset.current.height),
+      });
+      const fonts = await appFonts();
+      const strip = Math.round(shot.height * 0.07);
+      const out = document.createElement("canvas");
+      out.width = shot.width;
+      out.height = shot.height + strip;
+      const context = out.getContext("2d")!;
+      context.drawImage(shot, 0, 0);
+      context.fillStyle = "#07080a";
+      context.fillRect(0, shot.height, out.width, strip);
+      context.fillStyle = "#e8121f";
+      context.fillRect(0, shot.height, out.width / 2, Math.max(2, strip * 0.05));
+      context.fillStyle = "#1668f0";
+      context.fillRect(out.width / 2, shot.height, out.width / 2, Math.max(2, strip * 0.05));
+      const text = selfieStrip(eventName, bout).toUpperCase();
+      context.fillStyle = "#f4f5f7";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      fitText(context, text, fonts.display, Math.round(strip * 0.5), out.width * 0.9);
+      context.fillText(text, out.width / 2, shot.height + strip / 2 + 2);
+      const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, "image/jpeg", 0.92));
+      if (!blob) return;
+      const file = new File([blob], selfieFileName(slug, bout), { type: "image/jpeg" });
+      if (navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: selfieStrip(eventName, bout) });
+          return;
+        } catch (error) {
+          // Dismissing the share sheet is an answer, not a failure.
+          if ((error as DOMException)?.name === "AbortError") return;
+        }
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = selfieFileName(slug, bout);
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } finally {
+      setBusy(false);
+    }
   }
 
   const staged = mode === "screen" || locked;
@@ -512,6 +647,7 @@ export default function QrFaceOff({
       role="dialog"
       aria-label={FACE_OFF_COPY.title}
       onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
     >
       <div ref={wrapper} className="absolute">
@@ -546,16 +682,26 @@ export default function QrFaceOff({
               </a>
             ) : null}
           </div>
-          <button
-            type="button"
-            onClick={() => onClose()}
-            className="bg-ink/70 border-chalk/30 text-chalk label shrink-0 border px-3 py-2"
-          >
-            {FACE_OFF_COPY.close}
-          </button>
+          <div className="flex shrink-0 flex-col items-end gap-2">
+            <button
+              type="button"
+              onClick={() => onClose()}
+              className="bg-ink/70 border-chalk/30 text-chalk label border px-3 py-2"
+            >
+              {FACE_OFF_COPY.close}
+            </button>
+            <button
+              type="button"
+              onClick={toggleSound}
+              aria-pressed={!muted}
+              className="bg-ink/60 border-chalk/20 text-chalk/80 label border px-2 py-1 text-[0.55rem]"
+            >
+              {muted ? FACE_OFF_COPY.soundOff : FACE_OFF_COPY.soundOn}
+            </button>
+          </div>
         </div>
 
-        <div className="pointer-events-auto grid gap-3 bg-gradient-to-t from-black/85 to-transparent p-4 pt-12">
+        <div className="pointer-events-auto grid gap-2.5 bg-gradient-to-t from-black/70 via-black/35 to-transparent p-4 pt-10">
           {mode === "camera" && live && hint && !locked ? (
             <div className="bg-ink/90 border-gold/40 border p-3">
               <p className="text-chalk text-sm leading-relaxed">{FACE_OFF_COPY.qrHint}</p>
@@ -577,13 +723,26 @@ export default function QrFaceOff({
                 setHint(false);
                 setMode("camera");
               }}
-              className="bg-chalk text-ink display py-3 text-lg"
+              className="bg-chalk text-ink display py-2.5 text-base"
             >
               {FACE_OFF_COPY.tryCamera}
             </button>
           ) : null}
-          {staged && bout?.tape && !tapeOn ? (
-            <p className="text-chalk/80 text-center text-xs">{FACE_OFF_COPY.tapeHint}</p>
+          {staged && ready && bout ? (
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-chalk/75 text-[0.65rem] leading-snug [text-shadow:0_1px_4px_#000]">
+                {bout.tape ? FACE_OFF_COPY.arenaHint : FACE_OFF_COPY.arenaHintNoTape}
+                {mode === "screen" ? ` ${FACE_OFF_COPY.arenaDrag}` : null}
+              </p>
+              <button
+                type="button"
+                onClick={captureMoment}
+                disabled={busy}
+                className="border-gold/60 text-gold label shrink-0 border bg-black/50 px-3 py-2"
+              >
+                {FACE_OFF_COPY.arenaCapture}
+              </button>
+            </div>
           ) : null}
           {bout ? <BoutSwitcher bout={bout} count={bouts.length} onStep={onStep} tone="camera" /> : null}
           {mode === "camera" ? (
