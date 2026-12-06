@@ -41,18 +41,18 @@
     "shots": "node scripts/shots.mjs"
   },
   "dependencies": {
-    "@opennextjs/cloudflare": "1.20.16",
+    "@opennextjs/cloudflare": "1.20.19",
     "drizzle-orm": "^0.45.2",
     "jsqr": "1.4.0",
     "mind-ar": "1.2.5",
-    "next": "16.4.5",
+    "next": "16.5.0",
     "qrcode": "^1.5.4",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "three": "0.160.1"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261104.1",
+    "@cloudflare/workers-types": "^5.20261202.1",
     "@gltf-transform/core": "4.2.1",
     "@gltf-transform/functions": "4.2.1",
     "@imgly/background-removal-node": "^1.4.5",
@@ -64,12 +64,12 @@
     "@types/three": "0.160.0",
     "drizzle-kit": "^0.31.10",
     "eslint": "^9",
-    "eslint-config-next": "16.4.5",
+    "eslint-config-next": "16.5.0",
     "puppeteer-core": "^25.9.0",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^4.1.12",
-    "wrangler": "4.158.0"
+    "wrangler": "4.171.0"
   },
   "allowScripts": {
     "esbuild@0.18.20": true,
