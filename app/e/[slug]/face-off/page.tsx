@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { FaceOff } from "@/components/face-off/FaceOff";
 import { faceOffBouts, faceOffTargetFor, startingIndex } from "@/lib/face-off";
+import { getDb, readVar } from "@/lib/db";
+import { loadRenders } from "@/lib/db/queries";
 import { visibleCardFor } from "@/lib/visibility";
 
 export async function generateMetadata({
@@ -32,11 +34,15 @@ export default async function FaceOffPage({
   searchParams,
 }: PageProps<"/e/[slug]/face-off">) {
   const { slug } = await params;
-  const { bout } = await searchParams;
+  const { bout, live } = await searchParams;
   const card = await visibleCardFor(slug);
   if (!card) notFound();
 
-  const bouts = faceOffBouts(card);
+  const [renders, showcaseSlug] = await Promise.all([
+    loadRenders(await getDb(), card.eventId),
+    readVar("SHOWCASE_SLUG"),
+  ]);
+  const bouts = faceOffBouts(card, renders);
   const requested = Array.isArray(bout) ? bout[0] : bout;
 
   return (
@@ -46,6 +52,8 @@ export default async function FaceOffPage({
       bouts={bouts}
       initialIndex={startingIndex(bouts, requested)}
       target={faceOffTargetFor(card.event.slug)}
+      showcase={!!showcaseSlug && showcaseSlug === card.event.slug}
+      live={live === "1"}
     />
   );
 }

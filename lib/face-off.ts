@@ -1,5 +1,7 @@
 import { boutsRunning, featuredBout, fighterOf, type Card } from "@/lib/card";
+import { clamp, easeOutBack, easeOutCubic, progress } from "@/lib/anim";
 import { portraitOf, type Portrait } from "@/lib/portrait";
+import type { Renders } from "@/lib/renders";
 import {
   boutBillingLabel,
   boutClassLine,
@@ -36,6 +38,8 @@ export type FaceOffBout = {
   classLine: string;
   red: FaceOffFighter;
   blue: FaceOffFighter;
+  /** The bout's published tale of the tape, where one has been made. */
+  tape?: string;
 };
 
 /**
@@ -81,7 +85,7 @@ function faceOffFighter(fighter: Fighter, corner: Corner, bout: Bout): FaceOffFi
  * opposite somebody — that would be the one fighter on the card made to look as
  * though they had not turned up. Withdrawn bouts are not staged at all.
  */
-export function faceOffBouts(card: Card): FaceOffBout[] {
+export function faceOffBouts(card: Card, renders: Renders = {}): FaceOffBout[] {
   const featured = featuredBout(card);
   const ordered = boutsRunning(card).sort((a, b) =>
     a === featured ? -1 : b === featured ? 1 : 0,
@@ -92,12 +96,14 @@ export function faceOffBouts(card: Card): FaceOffBout[] {
     const red = faceOffFighter(fighterOf(card, bout.redId), "red", bout);
     const blue = faceOffFighter(fighterOf(card, bout.blueId), "blue", bout);
     if (!red || !blue) continue;
+    const tape = renders[bout.number]?.tape;
     staged.push({
       number: bout.number,
       label: boutBillingLabel(bout),
       classLine: boutClassLine(bout),
       red,
       blue,
+      ...(tape ? { tape } : {}),
     });
   }
   return staged;
@@ -141,6 +147,136 @@ export const FACE_OFF_TARGETS: Readonly<Record<string, { image: string; mind: st
 
 export function faceOffTargetFor(slug: string): { image: string; mind: string } | undefined {
   return Object.hasOwn(FACE_OFF_TARGETS, slug) ? FACE_OFF_TARGETS[slug] : undefined;
+}
+
+// ------------------------------------------------------------ the show's code
+
+/**
+ * The hosts a printed code can name. The table card encodes whatever origin it
+ * was printed from, so the live site's codes have to be recognised from a laptop
+ * running a copy, and a copy's own codes from the copy.
+ */
+export const EVENTIQ_HOSTS = ["eventiq.win", "www.eventiq.win"] as const;
+
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export type CodeMatch =
+  /** This show's programme, table card or face-off. Stand the fighters on it. */
+  | { kind: "this" }
+  /** Another show here. Never named: whether it may be seen is for its own page to decide. */
+  | { kind: "other"; href?: string }
+  /** Somebody else's code entirely, or not an address at all. */
+  | { kind: "foreign" };
+
+/**
+ * What a QR code the camera has read is for.
+ *
+ * Only the path decides which show, and only an address on this site or the
+ * live one gets that far: a code that merely contains "/e/cage-county-12"
+ * somewhere on another host is not ours to stand anybody on. The bare `/qr` is
+ * the short address printed before shows had their own, and it means the demo
+ * show, so it counts as this one only where this is that show.
+ *
+ * Nothing about another show is looked up or shown here. The link goes to that
+ * show's face-off, whose page applies the visibility rule like every other.
+ */
+export function matchShowCode(
+  text: string,
+  here: { origin: string; slug: string; showcase?: boolean },
+): CodeMatch {
+  let url: URL;
+  try {
+    url = new URL(text.trim());
+  } catch {
+    return { kind: "foreign" };
+  }
+  const ours =
+    url.origin === here.origin ||
+    ((url.protocol === "https:" || url.protocol === "http:") &&
+      (EVENTIQ_HOSTS as readonly string[]).includes(url.hostname) &&
+      url.port === "");
+  if (!ours) return { kind: "foreign" };
+
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length === 1 && parts[0] === "qr") {
+    return here.showcase ? { kind: "this" } : { kind: "other" };
+  }
+  if (parts[0] !== "e" || !parts[1]) return { kind: "foreign" };
+  let slug: string;
+  try {
+    slug = decodeURIComponent(parts[1]).toLowerCase();
+  } catch {
+    return { kind: "foreign" };
+  }
+  if (slug === here.slug) return { kind: "this" };
+  return SLUG.test(slug) ? { kind: "other", href: `/e/${slug}/face-off` } : { kind: "foreign" };
+}
+
+// ------------------------------------------------------------ the entrance
+
+/**
+ * The entrance, as a pure function of seconds since it began: the same shape
+ * as the sequence's maths in lib/anim.ts, so it can be tested without a clock
+ * and replayed on every bout change by resetting one number.
+ */
+export type Entrance = {
+  /** The lock-on frame round the code: a flash on acquisition settling to a glow. */
+  ring: number;
+  /** The shaft of light the fighters rise through. */
+  column: number;
+  /** How far each fighter has risen out of the code, 0 below it and 1 stood on it (overshoots). */
+  red: number;
+  blue: number;
+  /** The stare-down: 0 apart, 1 squared up close. */
+  push: number;
+  /** Names and records are in. */
+  names: boolean;
+  /** The "V" is in. */
+  versus: boolean;
+};
+
+export const ENTRANCE_SECONDS = 2.4;
+
+export function entranceAt(seconds: number): Entrance {
+  const t = Math.max(0, seconds);
+  const flash = easeOutCubic(progress(t, 0, 0.2));
+  const settle = progress(t, 0.2, 0.9);
+  return {
+    ring: flash * (1 - 0.6 * settle),
+    column: easeOutCubic(progress(t, 0, 0.25)) * (1 - easeOutCubic(progress(t, 0.6, 1.5))),
+    red: easeOutBack(progress(t, 0.15, 1.05)),
+    blue: easeOutBack(progress(t, 0.3, 1.2)),
+    push: easeInOut(progress(t, 1.3, 2.3)),
+    names: t >= 1.45,
+    versus: t >= 1.75,
+  };
+}
+
+function easeInOut(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+/**
+ * The idle movement once they are stood there: a breath and a slight sway,
+ * out of step between the two corners so it never reads as one animation
+ * applied twice.
+ */
+export function idleAt(seconds: number, corner: Corner): { breath: number; sway: number } {
+  const phase = corner === "red" ? 0 : 1.9;
+  return {
+    breath: Math.sin((2 * Math.PI * seconds) / 3.4 + phase) * 0.012,
+    sway: Math.sin((2 * Math.PI * seconds) / 5.3 + phase * 1.6) * 0.02,
+  };
+}
+
+/**
+ * Which way a fighter's picture turns, about the vertical: mostly towards the
+ * phone, because a photograph seen edge-on is a line, and partly towards the
+ * other corner, because a face-off is two people facing each other.
+ */
+export function figureYaw(towardsCamera: number, corner: Corner): number {
+  const inward = corner === "red" ? 0.38 : -0.38;
+  return clamp(towardsCamera * 0.7 + inward, -1.2, 1.2);
 }
 
 // ------------------------------------------------------------ on the floor
@@ -279,7 +415,22 @@ export function selfieStrip(eventName: string, bout: Pick<FaceOffBout, "red" | "
  */
 export const FACE_OFF_COPY = {
   title: "Face-off",
-  intro: "Put two fighters on the table in front of you, or get in between them for a photo.",
+  intro:
+    "Point your phone at the show's QR code, on the table card, a poster or the door, and the fighters step up out of it.",
+  qrButton: "Point at the QR",
+  qrNote: "Live: the fighters stand up on the show's code, through your camera",
+  qrScanning: "Point the camera at the show's QR code",
+  qrHint: "Hold the QR about 20–30cm away, flat and well lit.",
+  showHere: "Show them here instead",
+  tryCamera: "Point at the QR",
+  onScreen: "On screen. Point the camera at the show's QR code to stand them on it.",
+  otherShow: "That code is for another show.",
+  otherShowLink: "Open that show's face-off",
+  foreign: "That code is not this show's. Look for the QR on the table card or a poster.",
+  tapeHint: "Tap for the tale of the tape",
+  cameraPrivacy: "The camera picture stays on your phone. Nothing is uploaded.",
+  moreWays: "Or",
+  tableCardLine: "In the programme, tap Live face-off and point the camera at this code.",
   arButton: "On the table card",
   arNote: "Point your camera at the face-off card",
   selfieButton: "Selfie with the fighters",

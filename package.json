@@ -43,6 +43,7 @@
   "dependencies": {
     "@opennextjs/cloudflare": "1.20.16",
     "drizzle-orm": "^0.45.2",
+    "jsqr": "1.4.0",
     "mind-ar": "1.2.5",
     "next": "16.4.5",
     "qrcode": "^1.5.4",

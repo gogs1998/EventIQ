@@ -4,7 +4,7 @@ import { QrCode } from "@/components/QrCode";
 import { SponsorLockup } from "@/components/SponsorLockup";
 import { showSponsors } from "@/lib/card";
 import { tableCardNote } from "@/lib/copy";
-import { faceOffTargetFor } from "@/lib/face-off";
+import { FACE_OFF_COPY, faceOffTargetFor } from "@/lib/face-off";
 import { formatEventDateShort } from "@/lib/tape";
 import { visibleCardFor } from "@/lib/visibility";
 
@@ -78,6 +78,9 @@ export default async function QrPage({ params }: PageProps<"/e/[slug]/qr">) {
               Scan for the full programme
             </p>
             <QrCode path={`/e/${event.slug}`} size={220} className="w-full" />
+            <p className="text-ash print:text-black/70 max-w-xs text-xs leading-relaxed">
+              {FACE_OFF_COPY.tableCardLine}
+            </p>
           </div>
 
           <div className="flex flex-col items-center gap-3">

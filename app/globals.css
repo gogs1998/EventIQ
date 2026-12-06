@@ -131,6 +131,28 @@
   animation: rise-in 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* The face-off's names landing on the camera picture, broadcast style. */
+@keyframes stamp-in {
+  0% {
+    opacity: 0;
+    transform: scale(2.2);
+    filter: blur(8px);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(0.95);
+    filter: none;
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@utility anim-stamp {
+  animation: stamp-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
 /* A phone that has been asked to stop moving things about is asked once, by its
    owner, and every surface has to honour it — not only the two entrances. So
    this covers `anim-slam` and `anim-rise` and every transition the components

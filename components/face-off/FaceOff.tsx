@@ -11,10 +11,12 @@ import { FACE_OFF_COPY, stepIndex, type FaceOffBout } from "@/lib/face-off";
 // somebody taps for the camera, and never on the server.
 const ArFaceOff = dynamic(() => import("@/components/face-off/ArFaceOff"), { ssr: false });
 const FloorFaceOff = dynamic(() => import("@/components/face-off/FloorFaceOff"), { ssr: false });
+const QrFaceOff = dynamic(() => import("@/components/face-off/QrFaceOff"), { ssr: false });
 const SelfieFaceOff = dynamic(() => import("@/components/face-off/SelfieFaceOff"), { ssr: false });
 
 type Mode =
   | { kind: "stage"; notice?: string }
+  | { kind: "qr" }
   | { kind: "floor" }
   | { kind: "ar" }
   | { kind: "selfie" };
@@ -25,15 +27,21 @@ export function FaceOff({
   bouts,
   initialIndex,
   target,
+  showcase = false,
+  live = false,
 }: {
   slug: string;
   eventName: string;
   bouts: FaceOffBout[];
   initialIndex: number;
   target?: { image: string; mind: string };
+  /** Whether this is the show the old short /qr address points at. */
+  showcase?: boolean;
+  /** Open straight into the camera, as the programme's link does. */
+  live?: boolean;
 }) {
   const [index, setIndex] = useState(initialIndex);
-  const [mode, setMode] = useState<Mode>({ kind: "stage" });
+  const [mode, setMode] = useState<Mode>(live && bouts.length ? { kind: "qr" } : { kind: "stage" });
   const step = useCallback(
     (delta: number) => setIndex((current) => stepIndex(current, delta, bouts.length)),
     [bouts.length],
@@ -82,11 +90,20 @@ export function FaceOff({
           <div className="mt-6 grid gap-3">
             <button
               type="button"
+              onClick={() => setMode({ kind: "qr" })}
+              className="bg-chalk text-ink flex flex-col items-start px-4 py-4 text-left"
+            >
+              <span className="display text-2xl leading-none">{FACE_OFF_COPY.qrButton}</span>
+              <span className="mt-1 text-xs opacity-75">{FACE_OFF_COPY.qrNote}</span>
+            </button>
+            <p className="label text-ash-dim mt-2">{FACE_OFF_COPY.moreWays}</p>
+            <button
+              type="button"
               onClick={() => setMode({ kind: "floor" })}
-              className="bg-chalk text-ink flex flex-col items-start px-4 py-3 text-left"
+              className="border-chalk/40 hover:border-chalk flex flex-col items-start border px-4 py-3 text-left transition-colors"
             >
               <span className="display text-lg leading-none">{FACE_OFF_COPY.floorButton}</span>
-              <span className="mt-1 text-xs opacity-75">{FACE_OFF_COPY.floorNote}</span>
+              <span className="text-ash mt-1 text-xs">{FACE_OFF_COPY.floorNote}</span>
             </button>
             <button
               type="button"
@@ -121,6 +138,16 @@ export function FaceOff({
             </p>
           ) : null}
 
+          {mode.kind === "qr" ? (
+            <QrFaceOff
+              slug={slug}
+              showcase={showcase}
+              bouts={bouts}
+              index={index}
+              onStep={step}
+              onClose={backToStage}
+            />
+          ) : null}
           {mode.kind === "floor" ? (
             <FloorFaceOff bouts={bouts} index={index} onStep={step} onClose={backToStage} />
           ) : null}

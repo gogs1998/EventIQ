@@ -12,6 +12,11 @@ import {
   standeeLayout,
   TABLE_SCALE,
   hasFaceOff,
+  ENTRANCE_SECONDS,
+  entranceAt,
+  figureYaw,
+  idleAt,
+  matchShowCode,
   selfieFileName,
   selfieStrip,
   startingIndex,
@@ -234,6 +239,119 @@ describe("standeeLayout", () => {
     const layout = standeeLayout(1.8, 0.1);
     expect(layout.height).toBeCloseTo(1.8);
     expect(layout.bottom).toBeCloseTo(0);
+  });
+});
+
+describe("the bout's tale of the tape", () => {
+  it("carries the published tape where there is one, and nothing where there is not", () => {
+    const main = faceOffBouts(card)[0]!;
+    const withTape = faceOffBouts(card, { [main.number]: { tape: "/clips/x.mp4", faceoff: "/clips/y.mp4" } });
+    expect(withTape[0]?.tape).toBe("/clips/x.mp4");
+    expect(withTape[1]).not.toHaveProperty("tape");
+    expect(faceOffBouts(card, { [main.number]: { faceoff: "/clips/y.mp4" } })[0]).not.toHaveProperty("tape");
+  });
+});
+
+describe("matchShowCode", () => {
+  const here = { origin: "http://localhost:3000", slug: "cage-county-12" };
+
+  it("recognises this show's programme from the live site and from this copy", () => {
+    expect(matchShowCode("https://eventiq.win/e/cage-county-12", here)).toEqual({ kind: "this" });
+    expect(matchShowCode("https://www.eventiq.win/e/cage-county-12/", here)).toEqual({ kind: "this" });
+    expect(matchShowCode("http://localhost:3000/e/cage-county-12", here)).toEqual({ kind: "this" });
+    expect(matchShowCode("  https://eventiq.win/e/Cage-County-12?utm=poster\n", here)).toEqual({
+      kind: "this",
+    });
+  });
+
+  it("counts the show's table card and face-off pages as the show", () => {
+    expect(matchShowCode("https://eventiq.win/e/cage-county-12/qr", here)).toEqual({ kind: "this" });
+    expect(matchShowCode("https://eventiq.win/e/cage-county-12/face-off", here)).toEqual({
+      kind: "this",
+    });
+  });
+
+  it("points at another show's face-off without naming it", () => {
+    expect(matchShowCode("https://eventiq.win/e/brawl-at-the-hall-3", here)).toEqual({
+      kind: "other",
+      href: "/e/brawl-at-the-hall-3/face-off",
+    });
+  });
+
+  it("treats the old short address as the demo show only where this is the demo show", () => {
+    expect(matchShowCode("https://eventiq.win/qr", { ...here, showcase: true })).toEqual({ kind: "this" });
+    expect(matchShowCode("https://eventiq.win/qr", here)).toEqual({ kind: "other" });
+  });
+
+  it("will not stand anybody on a code from another host, whatever its path says", () => {
+    for (const text of [
+      "https://eventiq.win.example.com/e/cage-county-12",
+      "https://example.com/e/cage-county-12",
+      "https://eventiq.win:8443/e/cage-county-12",
+      "javascript:alert(1)//eventiq.win/e/cage-county-12",
+      "WIFI:S:hall;T:WPA;P:secret;;",
+      "cage-county-12",
+      "",
+    ]) {
+      expect(matchShowCode(text, here)).toEqual({ kind: "foreign" });
+    }
+  });
+
+  it("refuses an address on this site that is not a show", () => {
+    expect(matchShowCode("https://eventiq.win/promoter", here)).toEqual({ kind: "foreign" });
+    expect(matchShowCode("https://eventiq.win/e/", here)).toEqual({ kind: "foreign" });
+    expect(matchShowCode("https://eventiq.win/e/%2F%2Fevil.example", here)).toEqual({ kind: "foreign" });
+    expect(matchShowCode("https://eventiq.win/e/%E0%A4%A", here)).toEqual({ kind: "foreign" });
+  });
+});
+
+describe("entranceAt", () => {
+  it("starts with nobody risen and nothing named", () => {
+    const start = entranceAt(0);
+    expect(start.red).toBeCloseTo(0);
+    expect(start.blue).toBeCloseTo(0);
+    expect(start).toMatchObject({ push: 0, names: false, versus: false });
+  });
+
+  it("brings the red corner up first, then the blue, then squares them up", () => {
+    const mid = entranceAt(0.6);
+    expect(mid.red).toBeGreaterThan(mid.blue);
+    expect(mid.push).toBe(0);
+    expect(entranceAt(1.8).push).toBeGreaterThan(0);
+  });
+
+  it("lands everything by the end, and the light shaft has gone", () => {
+    const end = entranceAt(ENTRANCE_SECONDS);
+    expect(end.red).toBeCloseTo(1);
+    expect(end.blue).toBeCloseTo(1);
+    expect(end.push).toBeCloseTo(1);
+    expect(end.column).toBeCloseTo(0);
+    expect(end.names && end.versus).toBe(true);
+    expect(end.ring).toBeGreaterThan(0);
+  });
+
+  it("is the same at the same moment every time", () => {
+    expect(entranceAt(1.234)).toEqual(entranceAt(1.234));
+    expect(entranceAt(-5)).toEqual(entranceAt(0));
+  });
+});
+
+describe("idle and turn", () => {
+  it("never moves the two corners in step", () => {
+    expect(idleAt(1, "red").breath).not.toBeCloseTo(idleAt(1, "blue").breath, 3);
+  });
+
+  it("keeps the breath and sway small", () => {
+    for (let t = 0; t < 10; t += 0.1) {
+      expect(Math.abs(idleAt(t, "red").breath)).toBeLessThanOrEqual(0.012);
+      expect(Math.abs(idleAt(t, "blue").sway)).toBeLessThanOrEqual(0.02);
+    }
+  });
+
+  it("turns each corner in towards the other when seen straight on", () => {
+    expect(figureYaw(0, "red")).toBeGreaterThan(0);
+    expect(figureYaw(0, "blue")).toBeLessThan(0);
+    expect(figureYaw(10, "red")).toBe(1.2);
   });
 });
 
