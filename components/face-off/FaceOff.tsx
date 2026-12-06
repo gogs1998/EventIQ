@@ -141,6 +141,7 @@ export function FaceOff({
           {mode.kind === "qr" ? (
             <QrFaceOff
               slug={slug}
+              eventName={eventName}
               showcase={showcase}
               bouts={bouts}
               index={index}

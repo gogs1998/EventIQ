@@ -4,6 +4,7 @@ import type { Card } from "@/lib/card";
 import {
   FACE_OFF_COPY,
   faceOffBouts,
+  faceOffRows,
   faceOffStats,
   faceOffTargetFor,
   FACE_OFF_GAP_M,
@@ -12,10 +13,6 @@ import {
   standeeLayout,
   TABLE_SCALE,
   hasFaceOff,
-  ENTRANCE_SECONDS,
-  entranceAt,
-  figureYaw,
-  idleAt,
   matchShowCode,
   selfieFileName,
   selfieStrip,
@@ -171,6 +168,45 @@ describe("targets and files", () => {
   });
 });
 
+describe("the hologram's tale of the tape", () => {
+  it("carries record, height and reach in that order, and the bout's weight once", () => {
+    const main = faceOffBouts(card)[0]!;
+    expect(main.rows.map((row) => row.key)).toEqual(["record", "height", "reach"]);
+    expect(main.weight).toMatch(/kg/i);
+  });
+
+  it("draws bars only where both corners stated a number", () => {
+    const red: Fighter = { id: "a", name: "A One", gym: "X", heightCm: 180, reachCm: 185 };
+    const blue: Fighter = { id: "b", name: "B Two", gym: "Y", heightCm: 175 };
+    const rows = faceOffRows(red, blue);
+    const height = rows.find((row) => row.key === "height")!;
+    const reach = rows.find((row) => row.key === "reach")!;
+    expect(height).toMatchObject({ redValue: 180, blueValue: 175, leader: "red" });
+    expect(reach.red).toBe("185cm");
+    expect(reach).not.toHaveProperty("blue");
+    expect(reach).not.toHaveProperty("redValue");
+  });
+
+  it("never invents a debut or a missing line", () => {
+    const red: Fighter = { id: "a", name: "A One", gym: "X" };
+    const blue: Fighter = { id: "b", name: "B Two", gym: "Y", record: { w: 0, l: 0, d: 0 } };
+    const rows = faceOffRows(red, blue);
+    expect(rows.map((row) => row.key)).toEqual(["record"]);
+    expect(rows[0]).not.toHaveProperty("red");
+    expect(rows[0]!.blue).toBe("Debut");
+    expect(faceOffRows(red, { ...blue, record: undefined })).toEqual([]);
+  });
+
+  it("names the bout sponsor only where the bout has one", () => {
+    const sold = event.bouts.find((bout) => bout.sponsorId && sponsors[bout.sponsorId]);
+    const bouts = faceOffBouts(card);
+    const staged = bouts.find((bout) => bout.number === sold?.number);
+    if (staged) expect(staged.sponsor).toBe(sponsors[sold!.sponsorId!]!.name);
+    const unsold = faceOffBouts({ ...card, event: { ...event, bouts: event.bouts.map((b) => ({ ...b, sponsorId: undefined })) } });
+    for (const bout of unsold) expect(bout).not.toHaveProperty("sponsor");
+  });
+});
+
 describe("floorPlan", () => {
   const main = faceOffBouts(card)[0]!;
   const unknown = { ...main, blue: { ...main.blue, heightCm: undefined } };
@@ -302,56 +338,6 @@ describe("matchShowCode", () => {
     expect(matchShowCode("https://eventiq.win/e/", here)).toEqual({ kind: "foreign" });
     expect(matchShowCode("https://eventiq.win/e/%2F%2Fevil.example", here)).toEqual({ kind: "foreign" });
     expect(matchShowCode("https://eventiq.win/e/%E0%A4%A", here)).toEqual({ kind: "foreign" });
-  });
-});
-
-describe("entranceAt", () => {
-  it("starts with nobody risen and nothing named", () => {
-    const start = entranceAt(0);
-    expect(start.red).toBeCloseTo(0);
-    expect(start.blue).toBeCloseTo(0);
-    expect(start).toMatchObject({ push: 0, names: false, versus: false });
-  });
-
-  it("brings the red corner up first, then the blue, then squares them up", () => {
-    const mid = entranceAt(0.6);
-    expect(mid.red).toBeGreaterThan(mid.blue);
-    expect(mid.push).toBe(0);
-    expect(entranceAt(1.8).push).toBeGreaterThan(0);
-  });
-
-  it("lands everything by the end, and the light shaft has gone", () => {
-    const end = entranceAt(ENTRANCE_SECONDS);
-    expect(end.red).toBeCloseTo(1);
-    expect(end.blue).toBeCloseTo(1);
-    expect(end.push).toBeCloseTo(1);
-    expect(end.column).toBeCloseTo(0);
-    expect(end.names && end.versus).toBe(true);
-    expect(end.ring).toBeGreaterThan(0);
-  });
-
-  it("is the same at the same moment every time", () => {
-    expect(entranceAt(1.234)).toEqual(entranceAt(1.234));
-    expect(entranceAt(-5)).toEqual(entranceAt(0));
-  });
-});
-
-describe("idle and turn", () => {
-  it("never moves the two corners in step", () => {
-    expect(idleAt(1, "red").breath).not.toBeCloseTo(idleAt(1, "blue").breath, 3);
-  });
-
-  it("keeps the breath and sway small", () => {
-    for (let t = 0; t < 10; t += 0.1) {
-      expect(Math.abs(idleAt(t, "red").breath)).toBeLessThanOrEqual(0.012);
-      expect(Math.abs(idleAt(t, "blue").sway)).toBeLessThanOrEqual(0.02);
-    }
-  });
-
-  it("turns each corner in towards the other when seen straight on", () => {
-    expect(figureYaw(0, "red")).toBeGreaterThan(0);
-    expect(figureYaw(0, "blue")).toBeLessThan(0);
-    expect(figureYaw(10, "red")).toBe(1.2);
   });
 });
 

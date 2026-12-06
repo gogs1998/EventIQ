@@ -1,11 +1,12 @@
-import { boutsRunning, featuredBout, fighterOf, type Card } from "@/lib/card";
-import { clamp, easeOutBack, easeOutCubic, progress } from "@/lib/anim";
+import { boutsRunning, featuredBout, fighterOf, sponsorOf, type Card } from "@/lib/card";
 import { portraitOf, type Portrait } from "@/lib/portrait";
 import type { Renders } from "@/lib/renders";
 import {
   boutBillingLabel,
   boutClassLine,
+  buildTape,
   formatRecord,
+  stated,
   lastName,
   leadName,
   weightLabel,
@@ -29,7 +30,26 @@ export type FaceOffFighter = {
   record?: string;
   /** Only what the fighter or promoter actually stated, in the order it is printed. */
   stats: string[];
+  gym?: string;
+  hometown?: string;
+  /** Their own words from the questionnaire: the reason to root for them. */
+  bio?: string;
   portrait: FaceOffPortrait;
+};
+
+/**
+ * One line of the tale of the tape as the hologram draws it. A side nobody
+ * stated is absent, and is drawn as nothing at all rather than a dash.
+ */
+export type FaceOffRow = {
+  key: string;
+  label: string;
+  red?: string;
+  blue?: string;
+  /** Both numbers, only where both corners stated one: what the bars are drawn from. */
+  redValue?: number;
+  blueValue?: number;
+  leader?: Corner;
 };
 
 export type FaceOffBout = {
@@ -40,7 +60,35 @@ export type FaceOffBout = {
   blue: FaceOffFighter;
   /** The bout's published tale of the tape, where one has been made. */
   tape?: string;
+  /** Record, height and reach, where either corner stated them. */
+  rows: FaceOffRow[];
+  /** The weight they are making, which is the bout's and the same for both. */
+  weight: string;
+  /** The bout sponsor's name, set in our own type. Absent where the bout is unsold. */
+  sponsor?: string;
 };
+
+/** The rows of the tale of the tape the hologram has room for, in the order it reads them. */
+const HOLOGRAM_ROWS = ["record", "height", "reach"] as const;
+
+export function faceOffRows(red: Fighter, blue: Fighter): FaceOffRow[] {
+  const rows = buildTape(red, blue);
+  return HOLOGRAM_ROWS.flatMap((key) => {
+    const row = rows.find((candidate) => candidate.key === key);
+    if (!row) return [];
+    const both = key !== "record" && row.redValue !== undefined && row.blueValue !== undefined;
+    return [
+      {
+        key,
+        label: row.label,
+        ...(row.red ? { red: row.red } : {}),
+        ...(row.blue ? { blue: row.blue } : {}),
+        ...(both ? { redValue: row.redValue, blueValue: row.blueValue } : {}),
+        ...(row.leader ? { leader: row.leader } : {}),
+      },
+    ];
+  });
+}
 
 /**
  * Record, then height, then the weight they are making. Each only where it was
@@ -73,6 +121,9 @@ function faceOffFighter(fighter: Fighter, corner: Corner, bout: Bout): FaceOffFi
     heightCm: fighter.heightCm,
     record: formatRecord(fighter),
     stats: faceOffStats(fighter, bout),
+    gym: stated(fighter.gym),
+    hometown: stated(fighter.hometown),
+    bio: stated(fighter.bio),
     portrait,
   };
 }
@@ -97,6 +148,7 @@ export function faceOffBouts(card: Card, renders: Renders = {}): FaceOffBout[] {
     const blue = faceOffFighter(fighterOf(card, bout.blueId), "blue", bout);
     if (!red || !blue) continue;
     const tape = renders[bout.number]?.tape;
+    const sponsor = stated(sponsorOf(card, bout.sponsorId)?.name);
     staged.push({
       number: bout.number,
       label: boutBillingLabel(bout),
@@ -104,6 +156,9 @@ export function faceOffBouts(card: Card, renders: Renders = {}): FaceOffBout[] {
       red,
       blue,
       ...(tape ? { tape } : {}),
+      rows: faceOffRows(fighterOf(card, bout.redId), fighterOf(card, bout.blueId)),
+      weight: weightLabel(bout.weightKg),
+      ...(sponsor ? { sponsor } : {}),
     });
   }
   return staged;
@@ -210,73 +265,6 @@ export function matchShowCode(
   }
   if (slug === here.slug) return { kind: "this" };
   return SLUG.test(slug) ? { kind: "other", href: `/e/${slug}/face-off` } : { kind: "foreign" };
-}
-
-// ------------------------------------------------------------ the entrance
-
-/**
- * The entrance, as a pure function of seconds since it began: the same shape
- * as the sequence's maths in lib/anim.ts, so it can be tested without a clock
- * and replayed on every bout change by resetting one number.
- */
-export type Entrance = {
-  /** The lock-on frame round the code: a flash on acquisition settling to a glow. */
-  ring: number;
-  /** The shaft of light the fighters rise through. */
-  column: number;
-  /** How far each fighter has risen out of the code, 0 below it and 1 stood on it (overshoots). */
-  red: number;
-  blue: number;
-  /** The stare-down: 0 apart, 1 squared up close. */
-  push: number;
-  /** Names and records are in. */
-  names: boolean;
-  /** The "V" is in. */
-  versus: boolean;
-};
-
-export const ENTRANCE_SECONDS = 2.4;
-
-export function entranceAt(seconds: number): Entrance {
-  const t = Math.max(0, seconds);
-  const flash = easeOutCubic(progress(t, 0, 0.2));
-  const settle = progress(t, 0.2, 0.9);
-  return {
-    ring: flash * (1 - 0.6 * settle),
-    column: easeOutCubic(progress(t, 0, 0.25)) * (1 - easeOutCubic(progress(t, 0.6, 1.5))),
-    red: easeOutBack(progress(t, 0.15, 1.05)),
-    blue: easeOutBack(progress(t, 0.3, 1.2)),
-    push: easeInOut(progress(t, 1.3, 2.3)),
-    names: t >= 1.45,
-    versus: t >= 1.75,
-  };
-}
-
-function easeInOut(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
-
-/**
- * The idle movement once they are stood there: a breath and a slight sway,
- * out of step between the two corners so it never reads as one animation
- * applied twice.
- */
-export function idleAt(seconds: number, corner: Corner): { breath: number; sway: number } {
-  const phase = corner === "red" ? 0 : 1.9;
-  return {
-    breath: Math.sin((2 * Math.PI * seconds) / 3.4 + phase) * 0.012,
-    sway: Math.sin((2 * Math.PI * seconds) / 5.3 + phase * 1.6) * 0.02,
-  };
-}
-
-/**
- * Which way a fighter's picture turns, about the vertical: mostly towards the
- * phone, because a photograph seen edge-on is a line, and partly towards the
- * other corner, because a face-off is two people facing each other.
- */
-export function figureYaw(towardsCamera: number, corner: Corner): number {
-  const inward = corner === "red" ? 0.38 : -0.38;
-  return clamp(towardsCamera * 0.7 + inward, -1.2, 1.2);
 }
 
 // ------------------------------------------------------------ on the floor

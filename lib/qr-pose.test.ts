@@ -2,14 +2,21 @@ import { describe, expect, it } from "vitest";
 import {
   applyHomography,
   assumedIntrinsics,
-  CornerFilter,
   estimateFocal,
   FADE_IN_MS,
   FADE_OUT_MS,
   HOLD_MS,
   homography,
+  homographyFromPose,
   modelViewMatrix,
   OneEuro,
+  patternPoints,
+  PoseFilter,
+  poseFromHomography,
+  quatAngle,
+  quatFromPose,
+  rotationFromQuat,
+  slerp,
   poseFromCorners,
   project,
   searchRegion,
@@ -198,23 +205,112 @@ describe("OneEuro", () => {
   });
 });
 
-describe("CornerFilter", () => {
-  it("filters every coordinate of all four corners", () => {
-    const filter = new CornerFilter();
-    const a: Quad = [
-      { x: 0, y: 0 },
-      { x: 10, y: 0 },
-      { x: 10, y: 10 },
-      { x: 0, y: 10 },
-    ];
-    expect(filter.filter(a, 0)).toEqual(a);
-    const moved = filter.filter(
-      a.map((p) => ({ x: p.x + 100, y: p.y + 100 })) as unknown as Quad,
-      1 / 30,
-    );
-    for (const corner of moved) {
-      expect(corner.x).toBeGreaterThan(0);
-      expect(corner.x).toBeLessThan(110);
+describe("patternPoints", () => {
+  it("puts the finder and alignment centres where a version 2 code has them", () => {
+    const points = patternPoints(2)!;
+    // 25 modules: finders 3.5 in from each edge, alignment 6.5 in from the bottom right.
+    expect(points[0].x).toBeCloseTo(3.5 / 25 - 0.5);
+    expect(points[0].y).toBeCloseTo(0.5 - 3.5 / 25);
+    expect(points[1].x).toBeCloseTo(0.5 - 3.5 / 25);
+    expect(points[2].x).toBeCloseTo(0.5 - 6.5 / 25);
+    expect(points[2].y).toBeCloseTo(-0.5 + 6.5 / 25);
+    expect(points[3].y).toBeCloseTo(-0.5 + 3.5 / 25);
+  });
+
+  it("has nothing to offer a version 1 code, which has no alignment pattern", () => {
+    expect(patternPoints(1)).toBeNull();
+    expect(patternPoints(0)).toBeNull();
+  });
+
+  it("gives the same pose from the pattern centres as from the corners", () => {
+    const truth = poseAt(35, 15, 6);
+    const points = patternPoints(3)!;
+    const seen = points.map((p) => project(truth, k, p.x, p.y)) as unknown as Quad;
+    const pose = poseFromHomography(homography(points, seen)!, k)!;
+    expectVecClose(pose.t, truth.t, 5);
+    expectVecClose(pose.r3, truth.r3, 5);
+  });
+});
+
+describe("rotations", () => {
+  it("goes to a quaternion and back unchanged", () => {
+    for (const [pitch, yaw] of [[0, 0], [40, -25], [170, 80], [-60, 120]] as const) {
+      const pose = poseAt(pitch, yaw, 5);
+      const back = rotationFromQuat(quatFromPose(pose));
+      expectVecClose(back.r1, pose.r1);
+      expectVecClose(back.r2, pose.r2);
+      expectVecClose(back.r3, pose.r3);
+    }
+  });
+
+  it("slerps along the short arc and measures the angle", () => {
+    const a = quatFromPose(poseAt(0, 0, 5));
+    const b = quatFromPose(poseAt(0, 40, 5));
+    expect(quatAngle(a, b)).toBeCloseTo((40 * Math.PI) / 180);
+    expect(quatAngle(a, slerp(a, b, 0.5))).toBeCloseTo((20 * Math.PI) / 180);
+    const negated = b.map((v) => -v) as unknown as typeof b;
+    expect(quatAngle(a, slerp(a, negated, 0.5))).toBeCloseTo((20 * Math.PI) / 180);
+  });
+});
+
+describe("PoseFilter", () => {
+  it("passes the first pose straight through", () => {
+    const filter = new PoseFilter();
+    const pose = poseAt(30, 10, 6);
+    const out = filter.filter(pose, 0);
+    expectVecClose(out.t, pose.t);
+    expectVecClose(out.r3, pose.r3);
+  });
+
+  it("smooths a tremor in the tilt while the phone is still", () => {
+    const filter = new PoseFilter();
+    filter.filter(poseAt(30, 0, 6), 0);
+    let worst = 0;
+    for (let i = 1; i < 60; i++) {
+      const noisy = poseAt(30 + (i % 2 ? 0.4 : -0.4), 0, 6);
+      const out = filter.filter(noisy, i / 30);
+      worst = Math.max(worst, Math.abs(Math.acos(Math.min(1, -out.r3[2])) - (30 * Math.PI) / 180));
+    }
+    expect(worst).toBeLessThan((0.25 * Math.PI) / 180);
+  });
+
+  it("keeps up with a real turn", () => {
+    const filter = new PoseFilter();
+    let out = filter.filter(poseAt(30, 0, 6), 0);
+    // Ninety degrees a second for half a second.
+    for (let i = 1; i <= 15; i++) out = filter.filter(poseAt(30, i * 3, 6), i / 30);
+    const truth = quatFromPose(poseAt(30, 45, 6));
+    expect(quatAngle(quatFromPose(out), truth)).toBeLessThan((8 * Math.PI) / 180);
+  });
+
+  it("predicts a short way ahead along the motion, and no further than a tenth of a second", () => {
+    const filter = new PoseFilter();
+    for (let i = 0; i <= 30; i++) filter.filter(poseAt(20, 0, 6, [i * 0.1, 0, 0]), i / 30);
+    const now = filter.predict(1)!;
+    const ahead = filter.predict(1.05)!;
+    const far = filter.predict(5)!;
+    expect(ahead.t[0]).toBeGreaterThan(now.t[0]);
+    expect(far.t[0]).toBeCloseTo(filter.predict(1.1)!.t[0], 6);
+  });
+
+  it("starts again after a reset", () => {
+    const filter = new PoseFilter();
+    filter.filter(poseAt(30, 0, 6), 0);
+    filter.reset();
+    const jump = poseAt(30, 0, 6, [5, 0, 0]);
+    expectVecClose(filter.filter(jump, 0.1).t, jump.t);
+  });
+});
+
+describe("homographyFromPose", () => {
+  it("maps code points to where the camera sees them", () => {
+    const pose = poseAt(40, -20, 7, [0.5, -0.3, 0]);
+    const h = homographyFromPose(pose, k);
+    for (const corner of UNIT_SQUARE) {
+      const p = applyHomography(h, corner);
+      const q = project(pose, k, corner.x, corner.y);
+      expect(p.x).toBeCloseTo(q.x, 6);
+      expect(p.y).toBeCloseTo(q.y, 6);
     }
   });
 });

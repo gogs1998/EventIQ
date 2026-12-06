@@ -5,6 +5,7 @@
  * camera looked for the code.
  */
 import jsQR from "jsqr";
+import { describeCode, type Found } from "./qr-found";
 
 export type ReadRequest = {
   id: number;
@@ -16,7 +17,7 @@ export type ReadRequest = {
 
 export type ReadResponse = {
   id: number;
-  found: { text: string; corners: [number, number][] } | null;
+  found: Found | null;
 };
 
 self.onmessage = (event: MessageEvent<ReadRequest>) => {
@@ -26,15 +27,7 @@ self.onmessage = (event: MessageEvent<ReadRequest>) => {
     const code = jsQR(new Uint8ClampedArray(pixels), width, height, {
       inversionAttempts: invert ? "attemptBoth" : "dontInvert",
     });
-    if (code) {
-      const { topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner } = code.location;
-      found = {
-        text: code.data,
-        corners: [topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner].map(
-          (point) => [point.x, point.y] as [number, number],
-        ),
-      };
-    }
+    if (code) found = describeCode(code);
   } catch {
     // A frame jsQR cannot make sense of is a frame with no code in it.
   }

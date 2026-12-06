@@ -7,10 +7,16 @@
  * copy of the frame, or on a crop round where the code last was, which is both
  * quicker and finer than the whole picture shrunk.
  */
-import { searchRegion, type Quad } from "@/lib/qr-pose";
+import { patternPoints, searchRegion, type Quad } from "@/lib/qr-pose";
+import { describeCode, type Found } from "@/components/face-off/qr-found";
 import type { ReadRequest, ReadResponse } from "@/components/face-off/qr-worker";
 
-export type Detection = { text: string; corners: Quad };
+/**
+ * A code found in the picture. `points` is the pairing a pose should be built
+ * from, picture pixels against the code's own units: the measured finder and
+ * alignment centres where the reader gives them, otherwise the corners.
+ */
+export type Detection = { text: string; corners: Quad; points?: { code: Quad; image: Quad } };
 export type ReaderKind = "native" | "jsqr";
 
 export interface QrReader {
@@ -58,6 +64,14 @@ async function nativeReader(): Promise<QrReader | null> {
   }
 }
 
+function toDetection(found: Found, place: (x: number, y: number) => { x: number; y: number }): Detection[] {
+  const corners = quad(found.corners.map(([x, y]) => place(x, y)));
+  if (!corners) return [];
+  const code = patternPoints(found.version);
+  const image = found.patterns ? quad(found.patterns.map(([x, y]) => place(x, y))) : null;
+  return [{ text: found.text, corners, ...(code && image ? { points: { code, image } } : {}) }];
+}
+
 /** The longest side jsQR is handed. Past this a phone spends more time than the extra detail buys. */
 const FULL_FRAME_PX = 720;
 const CROP_PX = 520;
@@ -103,16 +117,7 @@ function jsqrReader(): QrReader {
       inversionAttempts: request.invert ? "attemptBoth" : "dontInvert",
     });
     if (!code) return { id: request.id, found: null };
-    const { topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner } = code.location;
-    return {
-      id: request.id,
-      found: {
-        text: code.data,
-        corners: [topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner].map(
-          (point) => [point.x, point.y] as [number, number],
-        ),
-      },
-    };
+    return { id: request.id, found: describeCode(code) };
   }
 
   return {
@@ -137,13 +142,7 @@ function jsqrReader(): QrReader {
       const invert = !near && fullFrames++ % 4 === 3;
       const response = await decode({ id: nextId++, pixels, width, height, invert });
       if (!response.found) return [];
-      const corners = quad(
-        response.found.corners.map(([x, y]) => ({
-          x: region.x + x / scale,
-          y: region.y + y / scale,
-        })),
-      );
-      return corners ? [{ text: response.found.text, corners }] : [];
+      return toDetection(response.found, (x, y) => ({ x: region.x + x / scale, y: region.y + y / scale }));
     },
     dispose() {
       worker?.terminate();

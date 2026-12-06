@@ -1,312 +1,597 @@
 /**
- * The fighters standing on the show's QR code, in three.js. Browser only.
+ * The hologram arena standing on the show's QR code. Browser only.
  *
  * Everything sits in a stage whose y axis is the card's normal and whose unit
- * is the code's width, so it is the same scene whether the code is on a table
- * card, a poster or a phone screen. The camera never moves: each frame the
- * stage is given the code's pose as a model-view matrix (lib/qr-pose.ts), and
- * the projection matches the phone's camera, so the picture underneath and the
- * fighters on top agree about where the card is.
+ * is the code's width (lib/hologram.ts has the layout and the timing), so it
+ * is the same arena on a table card, a poster or a phone screen. The camera
+ * never moves: each frame the stage is given the code's pose for the camera
+ * frame being drawn, and the compositor (compositor.ts) draws that frame,
+ * the light this scene throws onto the table, the scene and its bloom.
  *
- * All colours are passed through untouched (no colour-space conversion either
- * way), so a corner red here is the corner red on the rest of the site.
+ * All colours pass through untouched, so a corner red here is the corner red
+ * on the rest of the site.
  */
 import * as THREE from "three";
-import { entranceAt, figureYaw, idleAt, type Entrance } from "@/lib/face-off";
+import { buildBust, type Bust } from "@/components/face-off/bust";
+import { Compositor } from "@/components/face-off/compositor";
+import {
+  ART_HALF,
+  COLOURS,
+  loadFonts,
+  namePlate,
+  surnameWall,
+  tableArt,
+  tapePanel,
+  versusMark,
+  type Fonts,
+  type TapeLayout,
+} from "@/components/face-off/panels";
+import type { FaceOffBout } from "@/lib/face-off";
+import {
+  arenaAt,
+  BUST_HEIGHT,
+  cornerX,
+  glitchAt,
+  idleMotion,
+  octagon,
+  OCTAGON_RADIUS,
+  shakeAt,
+  tapeRow,
+  TURN_IN,
+  type Arena,
+} from "@/lib/hologram";
 import type { Corner } from "@/lib/types";
 
-/**
- * How tall a fighter stands, in code widths: on a 9cm table-card code, about
- * 12cm. Most pictures are head and torso, so the width is capped too, or a wide
- * crop would stand a giant on the card and push the other corner off screen.
- */
-const FIGURE_HEIGHT = 1.35;
-const FIGURE_MAX_WIDTH = 0.82;
-/** Centre of each fighter from the middle of the code, before and after the stare-down. */
-const APART_X = 0.62;
-const CLOSE_X = 0.43;
-/** How far below the card a fighter starts, as a share of their height. */
-const SUNK = 1.05;
-
 const CORNER = {
-  red: new THREE.Color("#ff3341"),
-  blue: new THREE.Color("#3a8dff"),
+  red: new THREE.Color(COLOURS.red),
+  blue: new THREE.Color(COLOURS.blue),
 } as const;
+const GOLD = new THREE.Color(COLOURS.gold);
 
-export type ScreenPoint = { x: number; y: number; visible: boolean };
-export type FrameResult = {
-  entrance: Entrance;
-  red: ScreenPoint;
-  blue: ScreenPoint;
-  versus: ScreenPoint;
-};
+const FENCE_HEIGHT = 0.85;
+const SPOT_HEIGHT = 4.8;
+const MAX_TAPE_ROWS = 3;
 
-export type SceneFighter = { corner: Corner; src: string; cutout: boolean };
+export type FrameResult = { arena: Arena; seconds: number };
 
-const vertex = /* glsl */ `
+/** Light that adds to what is behind it and never darkens it, nor eats the camera picture. */
+function additive(material: THREE.ShaderMaterial) {
+  material.transparent = true;
+  material.depthWrite = false;
+  material.blending = THREE.CustomBlending;
+  material.blendEquation = THREE.AddEquation;
+  material.blendSrc = THREE.SrcAlphaFactor;
+  material.blendDst = THREE.OneFactor;
+  material.blendSrcAlpha = THREE.ZeroFactor;
+  material.blendDstAlpha = THREE.OneFactor;
+  return material;
+}
+
+const basicVertex = /* glsl */ `
   varying vec2 vUv;
-  varying float vY;
+  varying vec3 vNormal;
+  varying vec3 vView;
   void main() {
     vUv = uv;
-    vY = position.y;
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vNormal = normalize(normalMatrix * normal);
+    vView = -mv.xyz;
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+
+const postFragment = /* glsl */ `
+  uniform vec3 colour;
+  uniform float strength;
+  varying vec2 vUv;
+  varying vec3 vNormal;
+  varying vec3 vView;
+  void main() {
+    float facing = abs(dot(normalize(vNormal), normalize(vView)));
+    float core = pow(facing, 3.0);
+    float fade = mix(0.35, 1.0, vUv.y) * smoothstep(0.0, 0.04, vUv.y);
+    float cap = exp(-(1.0 - vUv.y) * 30.0) * 1.5;
+    gl_FragColor = vec4(colour * (1.6 + cap), (core * fade + cap) * strength);
+  }
+`;
+
+const fenceFragment = /* glsl */ `
+  uniform float strength;
+  uniform float rise;
+  uniform float time;
+  uniform float span;
+  uniform float angle;
+  uniform float sweep;
+  uniform vec3 gold;
+  varying vec2 vUv;
+  void main() {
+    if (vUv.y > rise) discard;
+    vec2 g = vec2(vUv.x * span, vUv.y * ${FENCE_HEIGHT.toFixed(2)}) * 9.0;
+    float d1 = abs(fract(g.x + g.y) - 0.5);
+    float d2 = abs(fract(g.x - g.y) - 0.5);
+    float d = min(d1, d2);
+    float line = 1.0 - smoothstep(0.0, fwidth(g.x + g.y) * 1.2, d);
+    float fade = pow(1.0 - vUv.y, 1.7);
+    float rail = exp(-(rise - vUv.y) * 70.0) + exp(-vUv.y * 50.0) * 0.6;
+    float a = angle + (vUv.x - 0.5) * 0.785;
+    float diff = mod(a - sweep + 3.14159, 6.28318) - 3.14159;
+    float highlight = exp(-diff * diff * 10.0);
+    vec3 cool = vec3(0.55, 0.7, 1.0);
+    vec3 colour = mix(cool, gold * 1.4, highlight);
+    float alpha = line * fade * (0.16 + highlight * 0.7) + rail * (0.45 + highlight * 0.6);
+    gl_FragColor = vec4(colour, alpha * strength);
+  }
+`;
+
+const coneFragment = /* glsl */ `
+  uniform vec3 colour;
+  uniform float strength;
+  uniform float time;
+  varying vec2 vUv;
+  varying vec3 vNormal;
+  varying vec3 vView;
+  void main() {
+    float facing = abs(dot(normalize(vNormal), normalize(vView)));
+    float body = pow(facing, 2.2);
+    // Brighter near the lamp, thinning out towards the floor, with haze drifting through.
+    float along = vUv.y;
+    float haze = 0.75 + 0.25 * sin(along * 14.0 - time * 0.8 + vUv.x * 40.0);
+    float a = body * mix(0.25, 1.0, along) * smoothstep(0.0, 0.25, along) * haze;
+    a *= smoothstep(1.0, 0.92, along);
+    gl_FragColor = vec4(colour, a * strength);
+  }
+`;
+
+const beamFragment = /* glsl */ `
+  uniform vec3 colour;
+  uniform float strength;
+  uniform float time;
+  varying vec2 vUv;
+  varying vec3 vNormal;
+  varying vec3 vView;
+  void main() {
+    float facing = abs(dot(normalize(vNormal), normalize(vView)));
+    float streak = 0.6 + 0.4 * sin(vUv.x * 60.0 + time * 0.7) * sin(vUv.x * 23.0 - time * 0.4);
+    float scan = 0.7 + 0.3 * step(0.5, fract(vUv.y * 24.0 - time * 1.2));
+    float a = pow(facing, 1.6) * pow(1.0 - vUv.y, 1.8) * streak * scan;
+    gl_FragColor = vec4(colour, a * strength);
+  }
+`;
+
+const ringFragment = /* glsl */ `
+  uniform vec3 colour;
+  uniform float strength;
+  uniform float time;
+  uniform float phase;
+  varying vec2 vUv;
+  void main() {
+    // RingGeometry's uv runs across the ring's square; the radius is what matters.
+    float r = length(vUv - 0.5) * 2.0;
+    float band = exp(-abs(r - 0.93) * 60.0) * 1.4 + exp(-abs(r - 0.78) * 90.0) * 0.6;
+    float a = atan(vUv.y - 0.5, vUv.x - 0.5);
+    float ticks = step(0.7, fract(a * 6.0 / 3.14159 + time * 0.15)) * exp(-abs(r - 0.86) * 40.0) * 0.6;
+    float pulse = 0.8 + 0.2 * sin(time * 2.2 + phase);
+    gl_FragColor = vec4(colour * 1.4, (band + ticks) * pulse * strength);
+  }
+`;
+
+const curtainFragment = /* glsl */ `
+  uniform vec3 colour;
+  uniform float strength;
+  uniform float time;
+  varying vec2 vUv;
+  varying vec3 vNormal;
+  varying vec3 vView;
+  void main() {
+    float facing = abs(dot(normalize(vNormal), normalize(vView)));
+    float streak = 0.5 + 0.5 * sin(vUv.x * 90.0 + sin(vUv.x * 13.0) * 3.0);
+    float rise = step(0.55, fract(vUv.y * 5.0 - time * 0.9));
+    float a = pow(1.0 - vUv.y, 2.4) * (0.35 + 0.65 * streak) * (0.6 + 0.4 * rise) * (0.4 + 0.6 * (1.0 - facing));
+    gl_FragColor = vec4(colour * 1.3, a * strength);
+  }
+`;
+
+const textVertex = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `;
 
-// The figure: the picture, faded at the foot so it rises out of the light
-// rather than standing on a hard edge, lit from its own corner's side, and
-// clipped at the card so it comes up through it.
-const figureFragment = /* glsl */ `
+const wallFragment = /* glsl */ `
   uniform sampler2D map;
-  uniform float opacity;
-  uniform float lift;
-  uniform float scaleY;
-  uniform float feet;
-  uniform vec3 rim;
-  uniform float rimSide;
-  uniform float rimStrength;
+  uniform float strength;
+  uniform float time;
+  uniform float flash;
   varying vec2 vUv;
-  varying float vY;
   void main() {
-    if (vY * scaleY + lift < 0.0) discard;
     vec4 c = texture2D(map, vUv);
-    float a = c.a * smoothstep(0.0, feet, vUv.y) * opacity;
-    if (a < 0.02) discard;
-    float side = rimSide > 0.0 ? vUv.x : 1.0 - vUv.x;
-    vec3 colour = c.rgb * 0.94 + rim * pow(side, 7.0) * rimStrength;
-    gl_FragColor = vec4(colour, a);
+    float flicker = 0.92 + 0.08 * sin(time * 31.0 + vUv.y * 4.0) * sin(time * 7.0);
+    vec3 colour = c.rgb * (1.0 + flash * 1.5) * flicker;
+    gl_FragColor = vec4(colour, c.a * strength);
   }
 `;
 
-// The corner glow: the picture's silhouette grown outwards, in the corner's colour.
-const haloFragment = /* glsl */ `
+const plateFragment = /* glsl */ `
   uniform sampler2D map;
-  uniform vec3 colour;
-  uniform float opacity;
-  uniform vec2 pad;
-  uniform float radius;
-  uniform float lift;
-  uniform float scaleY;
+  uniform float reveal;
+  uniform float fromRight;
+  uniform float time;
   varying vec2 vUv;
-  varying float vY;
-  float alphaAt(vec2 uv) {
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
-    return texture2D(map, uv).a;
-  }
   void main() {
-    if (vY * scaleY + lift < 0.0) discard;
-    vec2 uv = (vUv - 0.5) * pad + 0.5;
-    float a = 0.0;
-    for (int i = 0; i < 12; i++) {
-      float angle = float(i) * 0.5235988;
-      vec2 offset = vec2(cos(angle), sin(angle)) * radius;
-      a += alphaAt(uv + offset) + alphaAt(uv + offset * 0.45);
-    }
-    a = a / 24.0 * smoothstep(-0.05, 0.3, uv.y) * opacity;
-    gl_FragColor = vec4(colour, a);
+    float x = fromRight > 0.5 ? 1.0 - vUv.x : vUv.x;
+    if (x > reveal * 1.2) discard;
+    vec4 c = texture2D(map, vUv);
+    float edge = exp(-abs(x - reveal * 1.2) * 40.0) * step(reveal, 0.999);
+    c.rgb += vec3(0.9, 0.95, 1.0) * edge;
+    c.a = max(c.a, edge * 0.8);
+    c.rgb *= 0.97 + 0.03 * sin(time * 40.0 + vUv.y * 300.0);
+    gl_FragColor = c;
   }
 `;
 
-function canvasTexture(size: number, draw: (context: CanvasRenderingContext2D, size: number) => void) {
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  draw(canvas.getContext("2d")!, size);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.NoColorSpace;
-  return texture;
-}
-
-function radial(inner: string, outer: string) {
-  return canvasTexture(128, (context, size) => {
-    const gradient = context.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    gradient.addColorStop(0, inner);
-    gradient.addColorStop(1, outer);
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, size, size);
-  });
-}
-
-/** Lock-on brackets and a soft frame round the code. */
-function ringTexture() {
-  return canvasTexture(256, (context, size) => {
-    const inset = size * 0.12;
-    const span = size - inset * 2;
-    const arm = span * 0.22;
-    context.strokeStyle = "#f0c04a";
-    context.lineCap = "square";
-    context.shadowColor = "#f0c04a";
-    context.shadowBlur = 14;
-    context.lineWidth = 7;
-    for (const [x, y, dx, dy] of [
-      [inset, inset, 1, 1],
-      [size - inset, inset, -1, 1],
-      [size - inset, size - inset, -1, -1],
-      [inset, size - inset, 1, -1],
-    ] as const) {
-      context.beginPath();
-      context.moveTo(x + dx * arm, y);
-      context.lineTo(x, y);
-      context.lineTo(x, y + dy * arm);
-      context.stroke();
+const tapeFragment = /* glsl */ `
+  uniform sampler2D map;
+  uniform float reveal;
+  uniform float rows;
+  uniform float rowTop[${MAX_TAPE_ROWS}];
+  uniform float rowBottom[${MAX_TAPE_ROWS}];
+  uniform float rowBar[${MAX_TAPE_ROWS}];
+  uniform float rowReveal[${MAX_TAPE_ROWS}];
+  uniform float time;
+  varying vec2 vUv;
+  void main() {
+    float y = 1.0 - vUv.y;
+    if (abs(y - 0.5) > reveal * 0.5) discard;
+    vec2 uv = vUv;
+    float shown = 1.0;
+    float flash = 0.0;
+    for (int i = 0; i < ${MAX_TAPE_ROWS}; i++) {
+      if (float(i) >= rows) break;
+      if (y >= rowTop[i] && y < rowBottom[i]) {
+        float r = rowReveal[i];
+        // The numbers slide in from their corner; the bars grow out from the middle.
+        float side = vUv.x < 0.5 ? -1.0 : 1.0;
+        uv.x = 0.5 + (vUv.x - 0.5) / max(r, 0.001) * (0.75 + 0.25 * r);
+        if (abs(y - rowBar[i]) < 0.03) {
+          uv.x = vUv.x;
+          shown = step(abs(vUv.x - 0.5), r * 0.5);
+        } else {
+          shown = r;
+        }
+        flash = exp(-abs(r - 0.5) * 8.0) * (1.0 - r) * 2.0;
+        if (uv.x < 0.0 || uv.x > 1.0) shown = 0.0;
+      }
     }
-    context.globalAlpha = 0.35;
-    context.lineWidth = 2;
-    context.strokeRect(inset, inset, span, span);
-  });
+    vec4 c = texture2D(map, uv);
+    vec4 frame = texture2D(map, vUv);
+    // The glass and its border are there from the start; only the type waits.
+    c = mix(vec4(frame.rgb * 0.0 + vec3(0.03, 0.035, 0.05), frame.a), c, shown);
+    c.rgb += vec3(1.0, 0.9, 0.6) * flash * 0.25;
+    float edge = exp(-abs(abs(y - 0.5) - reveal * 0.5) * 80.0) * step(reveal, 0.999);
+    c.rgb += vec3(1.0, 0.85, 0.4) * edge;
+    c.a = max(c.a, edge);
+    gl_FragColor = c;
+  }
+`;
+
+const spriteFragment = /* glsl */ `
+  uniform vec3 colour;
+  uniform float strength;
+  varying vec2 vUv;
+  void main() {
+    vec2 p = vUv - 0.5;
+    float a = exp(-dot(p, p) * 14.0);
+    gl_FragColor = vec4(colour, a * strength);
+  }
+`;
+
+const versusFragment = /* glsl */ `
+  uniform sampler2D map;
+  uniform float strength;
+  uniform float time;
+  varying vec2 vUv;
+  void main() {
+    vec4 c = texture2D(map, vUv);
+    float flicker = 0.93 + 0.07 * sin(time * 23.0) * sin(time * 5.3);
+    gl_FragColor = vec4(c.rgb * 1.5 * flicker, c.a * strength);
+  }
+`;
+
+const particleVertex = /* glsl */ `
+  attribute vec3 seed;
+  uniform float time;
+  uniform float pointScale;
+  uniform float kind;
+  uniform vec3 centre;
+  uniform float spread;
+  uniform float rise;
+  varying float vAlpha;
+  void main() {
+    vec3 p;
+    float alpha;
+    float size;
+    if (kind < 0.5) {
+      // Rising from a plinth into the dissolving body.
+      float t = fract(seed.x + time * (0.12 + seed.y * 0.18));
+      float r = mix(0.62, 0.18, t) * spread;
+      float a = seed.z * 6.2831 + t * 2.0;
+      p = centre + vec3(cos(a) * r, t * rise, sin(a) * r * 0.7);
+      alpha = sin(3.14159 * t) * (0.5 + 0.5 * seed.y);
+      size = 0.022 + 0.02 * seed.y;
+    } else {
+      // Haze turning slowly in a spotlight.
+      float t = fract(seed.x + time * 0.02);
+      float h = seed.y;
+      float a = seed.z * 6.2831 + time * 0.05;
+      float r = sqrt(fract(seed.x * 7.13)) * mix(0.12, 0.9, 1.0 - h) * spread;
+      p = centre + vec3(cos(a) * r, h * rise, sin(a) * r);
+      alpha = 0.35 * sin(3.14159 * fract(t + seed.z));
+      size = 0.018 + 0.014 * fract(seed.z * 3.7);
+    }
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = max(1.0, size * pointScale / max(-mv.z, 0.05));
+    vAlpha = alpha;
+  }
+`;
+
+const particleFragment = /* glsl */ `
+  uniform vec3 colour;
+  uniform float strength;
+  varying float vAlpha;
+  void main() {
+    vec2 p = gl_PointCoord - 0.5;
+    float a = exp(-dot(p, p) * 18.0);
+    gl_FragColor = vec4(colour * 1.5, a * vAlpha * strength);
+  }
+`;
+
+function shader(fragment: string, uniforms: Record<string, THREE.IUniform>, vertex = basicVertex) {
+  return new THREE.ShaderMaterial({ vertexShader: vertex, fragmentShader: fragment, uniforms });
 }
 
-/** A shaft of light, bright at the card and gone by head height. */
-function columnTexture() {
-  return canvasTexture(128, (context, size) => {
-    const vertical = context.createLinearGradient(0, size, 0, 0);
-    vertical.addColorStop(0, "rgba(255,236,190,1)");
-    vertical.addColorStop(0.35, "rgba(240,192,74,0.55)");
-    vertical.addColorStop(1, "rgba(240,192,74,0)");
-    context.fillStyle = vertical;
-    context.fillRect(0, 0, size, size);
-    context.globalCompositeOperation = "destination-in";
-    const horizontal = context.createLinearGradient(0, 0, size, 0);
-    horizontal.addColorStop(0, "rgba(0,0,0,0)");
-    horizontal.addColorStop(0.5, "rgba(0,0,0,1)");
-    horizontal.addColorStop(1, "rgba(0,0,0,0)");
-    context.fillStyle = horizontal;
-    context.fillRect(0, 0, size, size);
-  });
+function seeds(count: number): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  const seed = new Float32Array(count * 3);
+  let s = 12345;
+  const random = () => {
+    s = (s * 16807) % 2147483647;
+    return s / 2147483647;
+  };
+  for (let i = 0; i < seed.length; i++) seed[i] = random();
+  geometry.setAttribute("seed", new THREE.BufferAttribute(seed, 3));
+  geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+  // Positions are worked out on the GPU; never cull them on the empty box.
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 100);
+  return geometry;
 }
 
-function flat(texture: THREE.Texture, width: number, depth: number, blending: THREE.Blending) {
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(width, depth),
-    new THREE.MeshBasicMaterial({
-      map: texture,
-      transparent: true,
-      depthWrite: false,
-      depthTest: false,
-      blending,
-      opacity: 0,
+function particles(count: number, kind: 0 | 1, colour: THREE.Color) {
+  const material = additive(
+    new THREE.ShaderMaterial({
+      vertexShader: particleVertex,
+      fragmentShader: particleFragment,
+      uniforms: {
+        time: { value: 0 },
+        pointScale: { value: 500 },
+        kind: { value: kind },
+        centre: { value: new THREE.Vector3() },
+        spread: { value: 1 },
+        rise: { value: 1 },
+        colour: { value: colour },
+        strength: { value: 0 },
+      },
     }),
   );
-  mesh.rotation.x = -Math.PI / 2;
-  return mesh;
+  const points = new THREE.Points(seeds(count), material);
+  points.frustumCulled = false;
+  points.renderOrder = 8;
+  return points;
 }
-
-type Figure = {
-  corner: Corner;
-  group: THREE.Group;
-  body: THREE.ShaderMaterial;
-  halo: THREE.ShaderMaterial;
-  shadow: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-  pool: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-  height: number;
-};
 
 function dispose(object: THREE.Object3D) {
   object.traverse((child) => {
     const mesh = child as THREE.Mesh;
     mesh.geometry?.dispose();
-    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
     for (const material of materials) {
-      if (!material) continue;
-      const withMap = material as THREE.MeshBasicMaterial & { uniforms?: { map?: { value: THREE.Texture } } };
-      withMap.map?.dispose();
-      withMap.uniforms?.map?.value?.dispose();
+      const uniforms = (material as THREE.ShaderMaterial).uniforms;
+      if (uniforms?.map?.value instanceof THREE.Texture) uniforms.map.value.dispose();
       material.dispose();
     }
   });
 }
 
+type Corners<T> = Record<Corner, T>;
+
+type Cast = {
+  group: THREE.Group;
+  busts: Corners<Bust>;
+  walls: Corners<THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>>;
+  plates: Corners<THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>>;
+  tape: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial> | null;
+  layout: TapeLayout | null;
+  art: THREE.Texture;
+  sponsor: boolean;
+};
+
 export class QrScene {
+  private readonly compositor: Compositor;
   readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(50, 1, 0.01, 200);
+  private readonly camera = new THREE.PerspectiveCamera(50, 1, 0.05, 400);
   private readonly anchor = new THREE.Group();
   private readonly stage = new THREE.Group();
   private readonly fixtures = new THREE.Group();
-  private readonly ring: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-  private readonly column: THREE.Group;
-  private readonly columnMaterial: THREE.MeshBasicMaterial;
-  private readonly centrePool: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-  private readonly floor: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-  private figures: Figure[] = [];
-  private cast = new THREE.Group();
+  private readonly posts: THREE.Mesh[] = [];
+  private readonly postMaterial: THREE.ShaderMaterial;
+  private readonly fences: { mesh: THREE.Mesh; material: THREE.ShaderMaterial; normal: THREE.Vector2 }[] = [];
+  private readonly spots: Corners<{ group: THREE.Group; material: THREE.ShaderMaterial; haze: THREE.Points }>;
+  private readonly beam: THREE.ShaderMaterial;
+  private readonly rings: Corners<{ mesh: THREE.Mesh; material: THREE.ShaderMaterial }>;
+  private readonly curtains: Corners<{ mesh: THREE.Mesh; material: THREE.ShaderMaterial }>;
+  private readonly risers: Corners<THREE.Points>;
+  private readonly glows: Corners<{ mesh: THREE.Mesh; material: THREE.ShaderMaterial }>;
+  private readonly versus: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  private readonly versusGlow: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  private cast: Cast | null = null;
+  private fonts: Promise<Fonts> | null = null;
   private entranceStart: number | null = null;
   private pendingEntrance = false;
+  private frozen: number | null = null;
   private readonly reducedMotion: boolean;
-  private width = 1;
-  private height = 1;
-  private tape: {
-    video: HTMLVideoElement;
-    mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-    shown: number;
-    want: boolean;
-  } | null = null;
-  private readonly scratch = new THREE.Vector3();
+  private tape: { video: HTMLVideoElement; mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; shown: number; want: boolean } | null = null;
   private readonly inverse = new THREE.Matrix4();
+  private readonly eye = new THREE.Vector3();
+  private loading = 0;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: false });
-    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-    this.renderer.setClearColor(0x000000, 0);
-    this.reducedMotion =
-      typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    this.compositor = new Compositor(canvas);
+    this.renderer = this.compositor.renderer;
+    this.reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     this.anchor.matrixAutoUpdate = false;
     this.anchor.visible = false;
-    // The stage's y is the card's normal (the code's z), so a fighter stood
-    // upright in the stage stands perpendicular to the card.
+    // The stage's y is the card's normal (the code's z): upright in the stage
+    // is perpendicular to the card.
     this.stage.rotation.x = Math.PI / 2;
     this.anchor.add(this.stage);
     this.scene.add(this.anchor);
+    this.stage.add(this.fixtures);
 
-    this.floor = flat(radial("rgba(20,22,28,0.92)", "rgba(7,8,10,0)"), 4.2, 3.2, THREE.NormalBlending);
-    this.floor.visible = false;
-    this.ring = flat(ringTexture(), 1.5, 1.5, THREE.AdditiveBlending);
-    this.centrePool = flat(radial("rgba(240,192,74,0.9)", "rgba(240,192,74,0)"), 2.2, 2.2, THREE.AdditiveBlending);
-    this.floor.position.y = -0.002;
-    this.ring.position.y = 0.002;
-    this.centrePool.position.y = 0.003;
-    this.columnMaterial = new THREE.MeshBasicMaterial({
-      map: columnTexture(),
-      transparent: true,
-      depthWrite: false,
-      depthTest: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      opacity: 0,
-    });
-    this.column = new THREE.Group();
-    for (const turn of [0, Math.PI / 2]) {
-      const geometry = new THREE.PlaneGeometry(1.1, 2.8);
-      geometry.translate(0, 1.4, 0);
-      const plane = new THREE.Mesh(geometry, this.columnMaterial);
-      plane.rotation.y = turn;
-      this.column.add(plane);
+    // Eight posts of light at the octagon's corners, and the fence between them.
+    this.postMaterial = additive(shader(postFragment, { colour: { value: new THREE.Color(1, 0.9, 0.7) }, strength: { value: 0 } }));
+    const corners = octagon(OCTAGON_RADIUS);
+    for (const corner of corners) {
+      const geometry = new THREE.CylinderGeometry(0.022, 0.03, 1, 10, 1, true);
+      geometry.translate(0, 0.5, 0);
+      const post = new THREE.Mesh(geometry, this.postMaterial);
+      post.position.set(corner.x, 0, corner.z);
+      post.renderOrder = 3;
+      this.posts.push(post);
+      this.fixtures.add(post);
     }
-    this.fixtures.add(this.floor, this.centrePool, this.ring, this.column);
-    this.stage.add(this.fixtures, this.cast);
+    corners.forEach((a, i) => {
+      const b = corners[(i + 1) % corners.length]!;
+      const length = Math.hypot(b.x - a.x, b.z - a.z);
+      const geometry = new THREE.PlaneGeometry(length, FENCE_HEIGHT);
+      geometry.translate(0, FENCE_HEIGHT / 2, 0);
+      const material = additive(
+        shader(fenceFragment, {
+          strength: { value: 0 },
+          rise: { value: 0 },
+          time: { value: 0 },
+          span: { value: length },
+          angle: { value: Math.atan2((a.z + b.z) / 2, (a.x + b.x) / 2) },
+          sweep: { value: 0 },
+          gold: { value: GOLD },
+        }),
+      );
+      material.side = THREE.DoubleSide;
+      material.extensions = { derivatives: true } as THREE.ShaderMaterial["extensions"];
+      const mesh = new THREE.Mesh(geometry, material);
+      const mx = (a.x + b.x) / 2;
+      const mz = (a.z + b.z) / 2;
+      mesh.position.set(mx, 0, mz);
+      mesh.rotation.y = Math.atan2(mx, mz);
+      mesh.renderOrder = 2;
+      this.fences.push({ mesh, material, normal: new THREE.Vector2(mx, mz).normalize() });
+      this.fixtures.add(mesh);
+    });
+
+    const spot = () => {
+      const length = SPOT_HEIGHT * 1.15;
+      const geometry = new THREE.CylinderGeometry(0.05, 0.95, length, 40, 1, true);
+      geometry.translate(0, -length / 2, 0);
+      const material = additive(
+        shader(coneFragment, { colour: { value: new THREE.Color(1, 0.95, 0.86) }, strength: { value: 0 }, time: { value: 0 } }),
+      );
+      const cone = new THREE.Mesh(geometry, material);
+      cone.renderOrder = 1;
+      const group = new THREE.Group();
+      group.add(cone);
+      const haze = particles(60, 1, new THREE.Color(1, 0.94, 0.85));
+      this.fixtures.add(group, haze);
+      return { group, material, haze };
+    };
+    this.spots = { red: spot(), blue: spot() };
+
+    const beamGeometry = new THREE.CylinderGeometry(0.42, 0.85, 2.8, 40, 1, true);
+    beamGeometry.translate(0, 1.4, 0);
+    this.beam = additive(shader(beamFragment, { colour: { value: new THREE.Color(1, 0.88, 0.6) }, strength: { value: 0 }, time: { value: 0 } }));
+    const beam = new THREE.Mesh(beamGeometry, this.beam);
+    beam.renderOrder = 1;
+    this.fixtures.add(beam);
+
+    const ring = (corner: Corner) => {
+      const geometry = new THREE.PlaneGeometry(1.5, 1.5);
+      const material = additive(shader(ringFragment, { colour: { value: CORNER[corner] }, strength: { value: 0 }, time: { value: 0 }, phase: { value: corner === "red" ? 0 : 2 } }));
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = 0.01;
+      mesh.renderOrder = 2;
+      this.fixtures.add(mesh);
+      return { mesh, material };
+    };
+    this.rings = { red: ring("red"), blue: ring("blue") };
+
+    const curtain = (corner: Corner) => {
+      const geometry = new THREE.CylinderGeometry(0.62, 0.68, 0.55, 48, 1, true);
+      geometry.translate(0, 0.275, 0);
+      const material = additive(shader(curtainFragment, { colour: { value: CORNER[corner] }, strength: { value: 0 }, time: { value: 0 } }));
+      material.side = THREE.DoubleSide;
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.renderOrder = 4;
+      this.fixtures.add(mesh);
+      return { mesh, material };
+    };
+    this.curtains = { red: curtain("red"), blue: curtain("blue") };
+
+    this.risers = {
+      red: particles(90, 0, CORNER.red.clone().lerp(new THREE.Color(1, 1, 1), 0.35)),
+      blue: particles(90, 0, CORNER.blue.clone().lerp(new THREE.Color(1, 1, 1), 0.35)),
+    };
+    this.fixtures.add(this.risers.red, this.risers.blue);
+
+    const glow = (corner: Corner) => {
+      const geometry = new THREE.PlaneGeometry(2.6, 3.0);
+      geometry.translate(0, 1.3, 0);
+      const material = additive(shader(spriteFragment, { colour: { value: CORNER[corner] }, strength: { value: 0 } }, textVertex));
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.renderOrder = 0;
+      this.fixtures.add(mesh);
+      return { mesh, material };
+    };
+    this.glows = { red: glow("red"), blue: glow("blue") };
+
+    this.versus = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.85, 0.85),
+      additive(shader(versusFragment, { map: { value: null }, strength: { value: 0 }, time: { value: 0 } }, textVertex)),
+    );
+    this.versus.renderOrder = 9;
+    this.versusGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.6, 1.6),
+      additive(shader(spriteFragment, { colour: { value: GOLD }, strength: { value: 0 } }, textVertex)),
+    );
+    this.versusGlow.renderOrder = 8;
+    this.fixtures.add(this.versus, this.versusGlow);
   }
 
   /** The canvas's CSS size and the camera's vertical field of view. */
   resize(width: number, height: number, verticalFov: number) {
-    this.width = width;
-    this.height = height;
-    const pixels = width * height;
-    // A cover-fitted camera picture can be far bigger than the screen; past
-    // about two and a half million pixels a phone spends its frame on fill.
-    const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(2_500_000 / Math.max(pixels, 1)));
-    this.renderer.setPixelRatio(ratio);
-    this.renderer.setSize(width, height, false);
+    this.compositor.resize(width, height);
     this.setFov(verticalFov, width / height);
   }
 
-  setFov(verticalFov: number, aspect = this.width / this.height) {
+  setFov(verticalFov: number, aspect = this.compositor.width / this.compositor.height) {
     this.camera.fov = verticalFov;
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
   }
 
-  /** The code's model-view matrix (lib/qr-pose.ts), or null where there is none to draw on. */
+  /** The code's model-view matrix (lib/qr-pose.ts) for the frame being drawn, or null where there is none. */
   setAnchor(matrix: readonly number[] | null) {
     if (!matrix) {
       this.anchor.visible = false;
@@ -317,104 +602,114 @@ export class QrScene {
     this.anchor.visible = true;
   }
 
-  /** The on-screen stage: a floor to stand on, since there is no card under them. */
-  setFloor(on: boolean) {
-    this.floor.visible = on;
-    this.floor.material.opacity = on ? 1 : 0;
+  /** The camera frame to draw underneath, "black" while there is none yet, or null for the virtual table. */
+  setVideo(texture: THREE.Texture | "black" | null) {
+    this.compositor.setVideo(texture);
   }
 
-  async setFighters(fighters: [SceneFighter, SceneFighter]): Promise<void> {
-    const loader = new THREE.TextureLoader();
-    const textures = await Promise.all(fighters.map((fighter) => loader.loadAsync(fighter.src)));
-    const cast = new THREE.Group();
-    const figures = fighters.map((fighter, i) => this.figure(fighter, textures[i]!));
-    for (const figure of figures) cast.add(figure.group, figure.shadow, figure.pool);
-    this.stage.remove(this.cast);
-    dispose(this.cast);
+  setGrid(on: boolean) {
+    this.compositor.setGrid(on);
+  }
+
+  /** Pins the entrance at a moment, for screenshots. Null lets it run. */
+  freeze(seconds: number | null) {
+    this.frozen = seconds;
+  }
+
+  /** Builds the bout's fighters and type, and starts the entrance again once they are ready. */
+  async setBout(bout: FaceOffBout, eventName: string): Promise<void> {
+    const ticket = ++this.loading;
+    this.fonts ??= loadFonts();
+    const fonts = await this.fonts;
+    const renderer = this.renderer;
+    const [red, blue] = await Promise.all([
+      buildBust(bout.red.portrait.src, "red", CORNER.red, renderer),
+      buildBust(bout.blue.portrait.src, "blue", CORNER.blue, renderer),
+    ]);
+    if (ticket !== this.loading) {
+      red.dispose();
+      blue.dispose();
+      return;
+    }
+    const group = new THREE.Group();
+    const wall = (corner: Corner) => {
+      const panel = surnameWall(bout[corner], fonts, renderer);
+      const width = 2.3;
+      const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(width, width / panel.aspect),
+        additive(shader(wallFragment, { map: { value: panel.map }, strength: { value: 0 }, time: { value: 0 }, flash: { value: 0 } }, textVertex)),
+      );
+      mesh.renderOrder = 0;
+      group.add(mesh);
+      return mesh;
+    };
+    const plate = (corner: Corner) => {
+      const panel = namePlate(bout[corner], fonts, renderer);
+      const width = 0.95;
+      const material = shader(plateFragment, { map: { value: panel.map }, reveal: { value: 0 }, fromRight: { value: corner === "red" ? 1 : 0 }, time: { value: 0 } }, textVertex);
+      material.transparent = true;
+      material.depthWrite = false;
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, width / panel.aspect), material);
+      mesh.renderOrder = 10;
+      group.add(mesh);
+      return mesh;
+    };
+    let tape: Cast["tape"] = null;
+    let layout: TapeLayout | null = null;
+    layout = tapePanel(bout, fonts, renderer);
+    {
+      const width = 1.22;
+      const rows = layout.rows.slice(0, MAX_TAPE_ROWS);
+      const pad = (values: number[]) => [...values, ...Array(MAX_TAPE_ROWS).fill(0)].slice(0, MAX_TAPE_ROWS);
+      const material = shader(
+        tapeFragment,
+        {
+          map: { value: layout.map },
+          reveal: { value: 0 },
+          rows: { value: rows.length },
+          rowTop: { value: pad(rows.map((row) => row.top)) },
+          rowBottom: { value: pad(rows.map((row) => row.bottom)) },
+          rowBar: { value: pad(rows.map((row) => row.bar)) },
+          rowReveal: { value: pad([]) },
+          time: { value: 0 },
+        },
+        textVertex,
+      );
+      material.transparent = true;
+      material.depthWrite = false;
+      tape = new THREE.Mesh(new THREE.PlaneGeometry(width, width / layout.aspect), material);
+      tape.renderOrder = 11;
+      group.add(tape);
+    }
+    for (const bust of [red, blue]) group.add(bust.group);
+    const cast: Cast = {
+      group,
+      busts: { red, blue },
+      walls: { red: wall("red"), blue: wall("blue") },
+      plates: { red: plate("red"), blue: plate("blue") },
+      tape,
+      layout,
+      art: tableArt(eventName, bout.sponsor, fonts, renderer),
+      sponsor: !!bout.sponsor,
+    };
+    (this.versus.material.uniforms.map!.value as THREE.Texture | null) ??= versusMark(fonts, renderer).map;
+
+    const previous = this.cast;
+    if (previous) {
+      this.stage.remove(previous.group);
+      previous.busts.red.dispose();
+      previous.busts.blue.dispose();
+      dispose(previous.group);
+      previous.art.dispose();
+    }
     this.cast = cast;
-    this.figures = figures;
-    this.stage.add(cast);
+    this.stage.add(group);
+    this.compositor.setArt(cast.art, ART_HALF);
     this.pendingEntrance = true;
     this.entranceStart = null;
   }
 
-  private figure(fighter: SceneFighter, texture: THREE.Texture): Figure {
-    texture.colorSpace = THREE.NoColorSpace;
-    texture.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
-    const image = texture.image as HTMLImageElement;
-    const aspect = image.width / image.height || 0.66;
-    let height = FIGURE_HEIGHT;
-    let width = height * aspect;
-    if (width > FIGURE_MAX_WIDTH) {
-      width = FIGURE_MAX_WIDTH;
-      height = width / aspect;
-    }
-    const red = fighter.corner === "red";
-    const colour = CORNER[fighter.corner];
-
-    const geometry = new THREE.PlaneGeometry(width, height);
-    geometry.translate(0, height / 2, 0);
-    const body = new THREE.ShaderMaterial({
-      vertexShader: vertex,
-      fragmentShader: figureFragment,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      uniforms: {
-        map: { value: texture },
-        opacity: { value: 0 },
-        lift: { value: 0 },
-        scaleY: { value: 1 },
-        // A photograph is a rectangle and fades out over more of its height.
-        feet: { value: fighter.cutout ? 0.1 : 0.3 },
-        rim: { value: colour },
-        rimSide: { value: red ? -1 : 1 },
-        rimStrength: { value: 0.35 },
-      },
-    });
-    const pad = new THREE.Vector2(1.16, 1.08);
-    const haloGeometry = new THREE.PlaneGeometry(width * pad.x, height * pad.y);
-    haloGeometry.translate(0, height / 2, 0);
-    const halo = new THREE.ShaderMaterial({
-      vertexShader: vertex,
-      fragmentShader: haloFragment,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      uniforms: {
-        map: { value: texture },
-        colour: { value: colour },
-        opacity: { value: 0 },
-        pad: { value: pad },
-        radius: { value: 0.028 },
-        lift: { value: 0 },
-        scaleY: { value: 1 },
-      },
-    });
-
-    const haloMesh = new THREE.Mesh(haloGeometry, halo);
-    haloMesh.position.z = -0.02;
-    haloMesh.renderOrder = 1;
-    const bodyMesh = new THREE.Mesh(geometry, body);
-    bodyMesh.renderOrder = 2;
-    const turn = new THREE.Group();
-    turn.add(haloMesh, bodyMesh);
-    const group = new THREE.Group();
-    group.add(turn);
-
-    const shadow = flat(radial("rgba(0,0,0,0.75)", "rgba(0,0,0,0)"), width * 1.1, width * 0.55, THREE.NormalBlending);
-    shadow.position.y = 0.004;
-    const pool = flat(
-      radial(`rgba(${Math.round(colour.r * 255)},${Math.round(colour.g * 255)},${Math.round(colour.b * 255)},0.9)`, "rgba(0,0,0,0)"),
-      width * 1.6,
-      width * 0.9,
-      THREE.AdditiveBlending,
-    );
-    pool.position.y = 0.005;
-    return { corner: fighter.corner, group, body, halo, shadow, pool, height };
-  }
-
-  /** Plays the bout's tale of the tape on a panel behind the fighters, or takes it away. */
+  /** Plays the bout's tale of the tape on a screen above the fighters, or takes it away. */
   setTape(src: string | null) {
     if (!src) {
       if (this.tape) {
@@ -439,15 +734,15 @@ export class QrScene {
     void video.play().catch(() => {});
     const texture = new THREE.VideoTexture(video);
     texture.colorSpace = THREE.NoColorSpace;
-    const height = 2.0;
+    const height = 2.2;
     const geometry = new THREE.PlaneGeometry((height * 9) / 16, height);
     geometry.translate(0, height / 2, 0);
     const mesh = new THREE.Mesh(
       geometry,
       new THREE.MeshBasicMaterial({ map: texture, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }),
     );
-    mesh.position.set(0, 0.25, -0.95);
-    mesh.renderOrder = 0;
+    mesh.position.set(0, 0.6, -1.2);
+    mesh.renderOrder = 12;
     this.stage.add(mesh);
     this.tape = { video, mesh, shown: 0, want: true };
   }
@@ -468,68 +763,142 @@ export class QrScene {
     this.entranceStart = null;
   }
 
-  private project(x: number, y: number, z: number): ScreenPoint {
-    this.scratch.set(x, y, z).applyMatrix4(this.stage.matrixWorld).project(this.camera);
-    return {
-      x: ((this.scratch.x + 1) / 2) * this.width,
-      y: ((1 - this.scratch.y) / 2) * this.height,
-      visible: this.anchor.visible && this.scratch.z < 1 && this.scratch.z > -1,
-    };
-  }
-
-  /** Draws one frame. `opacity` is how present the scene is (tracking held, faded or lost). */
-  render(now: number, opacity: number): FrameResult {
-    if (this.pendingEntrance && opacity > 0 && this.figures.length) {
+  /** Draws one frame. `present` is how present the anchored scene is (tracking held, faded or lost). */
+  render(now: number, present: number): FrameResult {
+    if (this.pendingEntrance && present > 0 && this.cast) {
       this.pendingEntrance = false;
       this.entranceStart = now;
     }
-    const seconds = this.entranceStart === null ? 0 : (now - this.entranceStart) / 1000;
-    const entrance = entranceAt(this.reducedMotion ? 99 : seconds);
-    const clock = this.reducedMotion ? 0 : now / 1000;
-    const visible = opacity > 0.001 && this.anchor.visible;
+    const running = this.entranceStart === null ? 0 : (now - this.entranceStart) / 1000;
+    const seconds = this.frozen ?? (this.reducedMotion ? 99 : running);
+    const a = arenaAt(seconds);
+    const time = this.reducedMotion ? 0 : (this.frozen ?? now / 1000);
+    const visible = present > 0.001 && this.anchor.visible && !!this.cast;
 
     this.scene.updateMatrixWorld();
     this.inverse.copy(this.stage.matrixWorld).invert();
-    const eye = new THREE.Vector3(0, 0, 0).applyMatrix4(this.inverse);
+    this.eye.set(0, 0, 0).applyMatrix4(this.inverse);
 
-    this.ring.material.opacity = (entrance.ring * 0.9 + 0.12) * opacity;
-    this.columnMaterial.opacity = entrance.column * 0.85 * opacity;
-    this.centrePool.material.opacity = (entrance.column * 0.8 + 0.1) * opacity;
-    if (this.floor.visible) this.floor.material.opacity = opacity;
-    this.column.rotation.y = Math.atan2(eye.x, eye.z);
+    const P = present;
+    this.postMaterial.uniforms.strength!.value = a.posts * P;
+    for (const post of this.posts) post.scale.y = Math.max(0.001, a.posts * FENCE_HEIGHT * 1.08);
+    const sweep = time * 0.7;
+    const eyeFlat = new THREE.Vector2(this.eye.x, this.eye.z).normalize();
+    for (const fence of this.fences) {
+      const u = fence.material.uniforms;
+      // The panels between the viewer and the fighters are kept faint.
+      const towards = fence.normal.dot(eyeFlat);
+      u.strength!.value = a.fence * P * (towards > 0.3 ? 0.4 : 1);
+      u.rise!.value = a.fence;
+      u.time!.value = time;
+      u.sweep!.value = sweep;
+    }
 
-    const points: Record<Corner, ScreenPoint> = {
-      red: { x: 0, y: 0, visible: false },
-      blue: { x: 0, y: 0, visible: false },
-    };
-    for (const figure of this.figures) {
-      const red = figure.corner === "red";
-      const rise = red ? entrance.red : entrance.blue;
-      const idle = idleAt(clock, figure.corner);
-      const x = (red ? -1 : 1) * (APART_X + (CLOSE_X - APART_X) * entrance.push);
-      const lift = (rise - 1) * figure.height * SUNK;
-      const scaleY = 1 + idle.breath;
-      figure.group.position.set(x, lift, 0);
-      figure.group.scale.set(1 + entrance.push * 0.06, scaleY * (1 + entrance.push * 0.06), 1);
-      figure.group.rotation.z = idle.sway * (red ? 1 : -1) * 0.5;
-      const turn = figure.group.children[0]!;
-      turn.rotation.y = figureYaw(Math.atan2(eye.x - x, eye.z), figure.corner);
+    const xs: Corners<number> = { red: cornerX("red", a.push), blue: cornerX("blue", a.push) };
+    for (const corner of ["red", "blue"] as const) {
+      const x = xs[corner];
+      const side = corner === "red" ? -1 : 1;
+      const reveal = corner === "red" ? a.red : a.blue;
+      // The spotlights swing in from outside the cage and settle on each corner.
+      const s = this.spots[corner];
+      const swing = (1 - a.spots) * 1.1 * side;
+      s.group.position.set(x * 0.55 + side * 0.3, SPOT_HEIGHT, 0.9);
+      const target = new THREE.Vector3(x + swing * 2.2, 0, swing * 0.8);
+      const dir = target.sub(s.group.position).normalize();
+      s.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir);
+      s.material.uniforms.strength!.value = Math.min(1, a.spots * 1.4) * (0.22 + 0.06 * Math.sin(time * 1.3 + side)) * P;
+      s.material.uniforms.time!.value = time;
+      const hu = s.haze.material as THREE.ShaderMaterial;
+      hu.uniforms.centre!.value.set(x, 0, 0);
+      hu.uniforms.rise!.value = SPOT_HEIGHT * 0.8;
+      hu.uniforms.time!.value = time;
+      hu.uniforms.strength!.value = a.spots * P;
 
-      const present = Math.min(1, Math.max(0, rise * 1.4)) * opacity;
-      for (const material of [figure.body, figure.halo]) {
-        material.uniforms.lift!.value = lift;
-        material.uniforms.scaleY!.value = figure.group.scale.y;
+      const ring = this.rings[corner];
+      ring.mesh.position.x = x;
+      ring.material.uniforms.strength!.value = Math.min(1, a.posts + reveal) * P;
+      ring.material.uniforms.time!.value = time;
+      const curtain = this.curtains[corner];
+      curtain.mesh.position.x = x;
+      curtain.material.uniforms.strength!.value = reveal * P;
+      curtain.material.uniforms.time!.value = time;
+      const riser = this.risers[corner].material as THREE.ShaderMaterial;
+      riser.uniforms.centre!.value.set(x, 0, 0);
+      riser.uniforms.rise!.value = BUST_HEIGHT * 0.55;
+      riser.uniforms.time!.value = time;
+      riser.uniforms.strength!.value = Math.min(1, reveal * 2) * P;
+      const glow = this.glows[corner];
+      glow.mesh.position.set(x, 0, -0.35);
+      glow.mesh.rotation.y = Math.atan2(this.eye.x - x, this.eye.z);
+      glow.material.uniforms.strength!.value = reveal * 0.32 * P;
+    }
+
+    this.beam.uniforms.strength!.value =
+      (Math.min(1, a.posts * 1.5) * 0.35 + Math.max(a.red * (1 - a.red), a.blue * (1 - a.blue)) * 2.2) * P * (1 - 0.6 * a.push);
+    this.beam.uniforms.time!.value = time;
+
+    const cast = this.cast;
+    if (cast) {
+      for (const corner of ["red", "blue"] as const) {
+        const bust = cast.busts[corner];
+        const side = corner === "red" ? -1 : 1;
+        const x = xs[corner];
+        const idle = idleMotion(time, corner);
+        const reveal = corner === "red" ? a.red : a.blue;
+        bust.group.position.set(x, 0, 0);
+        bust.group.rotation.y = -side * TURN_IN * a.turn;
+        const u = bust.material.uniforms;
+        u.time!.value = time;
+        u.reveal!.value = reveal;
+        u.glitch!.value = this.reducedMotion ? 0 : glitchAt(seconds, corner);
+        u.opacity!.value = P;
+        u.breath!.value = idle.breath;
+        u.lean!.value = idle.lean * a.push;
+        u.sway!.value = idle.sway;
+
+        const wall = cast.walls[corner];
+        const slam = a.walls;
+        wall.position.set(side * 1.25, 1.75, -1.75);
+        wall.rotation.y = -side * 0.22;
+        wall.scale.setScalar(1 + (1 - Math.min(slam, 1)) * 0.5);
+        wall.material.uniforms.strength!.value = Math.min(1, slam) * 0.95 * P;
+        wall.material.uniforms.flash!.value = Math.max(0, 1 - Math.abs(slam - 1) * 6) * (seconds < 3.6 ? 1 : 0);
+        wall.material.uniforms.time!.value = time;
+
+        const plate = cast.plates[corner];
+        plate.position.set(side * 1.42, 0.16, 1.25);
+        plate.rotation.set(-0.55, -side * 0.38, 0, "YXZ");
+        plate.material.uniforms.reveal!.value = a.plates;
+        plate.material.uniforms.time!.value = time;
+        plate.visible = a.plates > 0;
       }
-      figure.body.uniforms.opacity!.value = present;
-      figure.halo.uniforms.opacity!.value = present * (0.75 + Math.sin(clock * 2.4 + (red ? 0 : 1.3)) * 0.15);
-      figure.body.uniforms.rimStrength!.value = 0.25 + entrance.push * 0.2;
-      figure.shadow.position.x = x;
-      figure.pool.position.x = x;
-      figure.shadow.material.opacity = Math.min(1, Math.max(0, rise)) * 0.8 * opacity;
-      figure.pool.material.opacity = (0.35 + entrance.column * 0.5) * Math.min(1, rise + 0.3) * opacity;
+      if (cast.tape && cast.layout) {
+        const height = 1.22 / cast.layout.aspect;
+        cast.tape.position.set(0, 0.06 + height / 2, 0.95);
+        cast.tape.rotation.set(-0.18, 0, 0);
+        const u = cast.tape.material.uniforms;
+        u.reveal!.value = Math.min(1, a.tape * 3);
+        const reveals = u.rowReveal!.value as number[];
+        for (let i = 0; i < MAX_TAPE_ROWS; i++) reveals[i] = tapeRow(seconds, i);
+        u.time!.value = time;
+        cast.tape.visible = a.tape > 0;
+      }
+    }
 
-      const top = lift + figure.height * figure.group.scale.y;
-      points[figure.corner] = this.project(x + (red ? -0.05 : 0.05), top + 0.06, 0);
+    this.versus.position.set(0, 1.95, 0.35);
+    this.versus.rotation.y = Math.atan2(this.eye.x, this.eye.z - 0.3);
+    this.versus.scale.setScalar(Math.max(0.001, a.versus));
+    this.versus.material.uniforms.strength!.value = Math.min(1, a.versus) * P;
+    this.versus.material.uniforms.time!.value = time;
+    this.versusGlow.position.copy(this.versus.position);
+    this.versusGlow.rotation.copy(this.versus.rotation);
+    this.versusGlow.material.uniforms.strength!.value = Math.min(1, a.versus) * (0.35 + 0.1 * Math.sin(time * 2.1)) * P;
+
+    // Points are sized in the scene target's pixels.
+    const targetHeight = this.renderer.getDrawingBufferSize(new THREE.Vector2()).y * 0.75;
+    const pointScale = targetHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    for (const points of [this.risers.red, this.risers.blue, this.spots.red.haze, this.spots.blue.haze]) {
+      (points.material as THREE.ShaderMaterial).uniforms.pointScale!.value = pointScale;
     }
 
     if (this.tape) {
@@ -537,49 +906,70 @@ export class QrScene {
       this.tape.shown += (target - this.tape.shown) * 0.12;
       const shown = this.tape.shown;
       this.tape.mesh.visible = shown > 0.01;
-      this.tape.mesh.material.opacity = shown * opacity;
+      this.tape.mesh.material.opacity = shown * P;
       this.tape.mesh.scale.setScalar(0.85 + shown * 0.15);
-      this.tape.mesh.rotation.y = Math.atan2(eye.x, eye.z + 0.95);
+      this.tape.mesh.rotation.y = Math.atan2(this.eye.x, this.eye.z + 1.2);
     }
 
+    this.compositor.setTable({
+      lights: a.lights * Math.min(1, P * 1.2),
+      brackets: a.brackets,
+      scan: a.scan,
+      lens: a.lights,
+      iris: a.iris,
+      title: a.title,
+      sponsor: cast?.sponsor ? a.title : 0,
+      poolRed: [xs.red, 0, (a.spots * 0.6 + a.red * 0.6) * 1.0],
+      poolBlue: [xs.blue, 0, (a.spots * 0.6 + a.blue * 0.6) * 1.0],
+      poolCentre: a.lights * 0.4 + a.versus * 0.3,
+      shadows: [xs.red, xs.blue],
+      shadowStrength: Math.max(a.red, a.blue) * 0.6,
+    });
+
     this.stage.visible = visible;
-    this.renderer.render(this.scene, this.camera);
-    return {
-      entrance,
-      red: { ...points.red, visible: points.red.visible && visible },
-      blue: { ...points.blue, visible: points.blue.visible && visible },
-      versus: { ...this.project(0, FIGURE_HEIGHT * 0.62, 0), visible: visible && entrance.versus },
-    };
+    const shake = this.reducedMotion ? { x: 0, y: 0, strength: 0 } : shakeAt(seconds);
+    const glitch = this.reducedMotion ? 0 : Math.max(glitchAt(seconds, "red"), glitchAt(seconds, "blue"));
+    this.compositor.render(this.scene, this.camera, this.stage, {
+      present: visible ? P : 0,
+      time,
+      shake,
+      chroma: shake.strength * 4 + glitch * 1.5,
+    });
+    return { arena: a, seconds };
   }
 
   dispose() {
     this.clearTape();
+    if (this.cast) {
+      this.cast.busts.red.dispose();
+      this.cast.busts.blue.dispose();
+      this.cast.art.dispose();
+    }
     dispose(this.scene);
-    this.renderer.dispose();
+    this.compositor.dispose();
   }
 }
 
-/** Pose for the on-screen stage: the card on a table, seen from a little above, turning slowly. */
-export function stageMatrix(seconds: number, verticalFov: number, aspect: number): number[] {
-  const elevation = 0.42;
-  const yaw = Math.sin(seconds * 0.35) * 0.22;
+/**
+ * The on-screen stage: the card on a dark table, seen from a little above,
+ * turning slowly, or turned by hand. `yaw` and `elevation` in radians.
+ */
+export function stageMatrix(yaw: number, elevation: number, verticalFov: number, aspect: number): number[] {
   const halfV = Math.tan((verticalFov * Math.PI) / 360);
   const halfH = halfV * aspect;
-  // Far enough back that both fighters and their names fit across a phone held upright.
-  const distance = Math.max(1.35 / halfV, 1.3 / halfH);
-  const tilt = new THREE.Matrix4().makeRotationX(elevation);
-  // The code faces up out of the table: its y away from the viewer, its normal up.
-  const lay = new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(1, 0, 0),
-    new THREE.Vector3(0, 0, -1),
-    new THREE.Vector3(0, 1, 0),
-  );
-  const spin = new THREE.Matrix4().makeRotationZ(yaw);
-  const centreHeight = FIGURE_HEIGHT * 0.5;
-  const matrix = new THREE.Matrix4()
-    .makeTranslation(0, -centreHeight * Math.cos(elevation), -distance)
-    .multiply(tilt)
-    .multiply(lay)
-    .multiply(spin);
-  return matrix.toArray();
+  const target = new THREE.Vector3(0, 1.0, 0.5);
+  // Close enough that the fighters fill a phone held upright, the cage running off its sides.
+  const distance = Math.max(1.95 / halfH, 1.9 / halfV) + 0.8;
+  const eye = new THREE.Vector3(
+    Math.sin(yaw) * Math.cos(elevation),
+    Math.sin(elevation),
+    Math.cos(yaw) * Math.cos(elevation),
+  )
+    .multiplyScalar(distance)
+    .add(target);
+  const camera = new THREE.Matrix4().lookAt(eye, target, new THREE.Vector3(0, 1, 0));
+  camera.setPosition(eye);
+  const view = camera.invert();
+  // The anchor is in the code's frame; the stage sits a quarter turn from it.
+  return view.multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2)).toArray();
 }

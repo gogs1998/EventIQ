@@ -2,25 +2,25 @@
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { BoutSwitcher } from "@/components/face-off/controls";
+import { CameraFrames, type Frame } from "@/components/face-off/camera-frames";
 import { createReader, type Detection, type QrReader } from "@/components/face-off/qr-detect";
-import { QrScene, stageMatrix, type FrameResult, type ScreenPoint } from "@/components/face-off/qr-scene";
+import { QrScene, stageMatrix } from "@/components/face-off/qr-scene";
 import { cx } from "@/lib/cx";
 import {
   FACE_OFF_COPY,
   matchShowCode,
   type CodeMatch,
   type FaceOffBout,
-  type FaceOffFighter,
 } from "@/lib/face-off";
 import {
   assumedIntrinsics,
-  CornerFilter,
   estimateFocal,
   homography,
   HOLD_MS,
   FADE_OUT_MS,
   modelViewMatrix,
   poseFromHomography,
+  PoseFilter,
   SNAP_AFTER_MS,
   trackingOpacity,
   UNIT_SQUARE,
@@ -35,7 +35,10 @@ const HINT_AFTER_MS = 8000;
 /** Gone this long and the fighters make their entrance again when the code comes back. */
 const REPLAY_AFTER_MS = 8000;
 /** The field of view of the on-screen stage, which has no camera to match. */
-const STAGE_FOV = 42;
+const STAGE_FOV = 48;
+/** The on-screen stage's view: a little round from the front, from above the table. */
+const STAGE_YAW = 0;
+const STAGE_ELEVATION = 0.5;
 const SWIPE_PX = 48;
 
 type Mode = "camera" | "screen";
@@ -44,7 +47,7 @@ type Tracking = {
   lastSeen: number | null;
   acquiredAt: number;
   near: Quad | null;
-  filter: CornerFilter;
+  filter: PoseFilter;
   k: Intrinsics | null;
   assumedF: number;
   focals: number[];
@@ -64,7 +67,7 @@ function freshTracking(): Tracking {
     lastSeen: null,
     acquiredAt: 0,
     near: null,
-    filter: new CornerFilter(),
+    filter: new PoseFilter(),
     k: null,
     assumedF: 0,
     focals: [],
@@ -95,49 +98,16 @@ async function cameraDenied(error: unknown): Promise<boolean> {
   }
 }
 
-function Plate({ fighter, on }: { fighter: FaceOffFighter; on: boolean }) {
-  const red = fighter.corner === "red";
-  if (!on) return null;
-  return (
-    <div className={cx("anim-stamp flex flex-col", red ? "items-start text-left" : "items-end text-right")}>
-      <span
-        className={cx(
-          "font-mono text-[0.55rem] uppercase tracking-[0.24em] px-1.5 py-0.5 text-white",
-          red ? "bg-red-corner" : "bg-blue-corner",
-        )}
-      >
-        {red ? "Red corner" : "Blue corner"}
-      </span>
-      {fighter.lead ? (
-        <span className="text-chalk/80 mt-1 text-[0.65rem] uppercase tracking-wider [text-shadow:0_1px_6px_#000]">
-          {fighter.lead}
-        </span>
-      ) : null}
-      <span className="display text-chalk text-3xl leading-[0.95] [text-shadow:0_2px_12px_rgba(0,0,0,0.9)]">
-        {fighter.last}
-      </span>
-      {fighter.nickname ? (
-        <span className="text-gold text-xs italic [text-shadow:0_1px_6px_#000]">
-          &ldquo;{fighter.nickname}&rdquo;
-        </span>
-      ) : null}
-      {fighter.record ? (
-        <span className="tnum text-chalk mt-0.5 bg-black/55 px-1.5 font-mono text-[0.7rem] tracking-wider">
-          {fighter.record}
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
 /**
- * The fighters standing up out of the show's QR code, through the back camera.
+ * The hologram arena standing up out of the show's QR code, through the back camera.
  *
- * The code is read every frame it can be (qr-detect.ts), its four corners are
- * smoothed and turned into the camera's pose (lib/qr-pose.ts), and the scene is
- * drawn on top of the live picture (qr-scene.ts). Losing the code — a quick
- * movement, too steep an angle — holds the fighters where they were for a
- * moment and then fades them, rather than flickering.
+ * Each camera frame is uploaded as it arrives and handed to the reader
+ * (camera-frames.ts, qr-detect.ts); the pose measured from it (lib/qr-pose.ts)
+ * is filtered and kept with that frame, and the frame is drawn only with its
+ * own pose, so the arena cannot swim against the picture (qr-scene.ts,
+ * compositor.ts). Losing the code — a quick movement, too steep an angle —
+ * holds the arena where it was for a moment and then fades it, rather than
+ * flickering.
  *
  * Every way this can fail ends on the fighters squared up with a sentence
  * saying why, never on an error: a refused camera goes to the same entrance on
@@ -146,6 +116,7 @@ function Plate({ fighter, on }: { fighter: FaceOffFighter; on: boolean }) {
  */
 export default function QrFaceOff({
   slug,
+  eventName,
   showcase,
   bouts,
   index,
@@ -153,6 +124,7 @@ export default function QrFaceOff({
   onClose,
 }: {
   slug: string;
+  eventName: string;
   showcase: boolean;
   bouts: FaceOffBout[];
   index: number;
@@ -163,17 +135,16 @@ export default function QrFaceOff({
   const wrapper = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const video = useRef<HTMLVideoElement>(null);
-  const redPlate = useRef<HTMLDivElement>(null);
-  const bluePlate = useRef<HTMLDivElement>(null);
-  const versusMark = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<QrScene | null>(null);
   const readerRef = useRef<QrReader | null>(null);
+  const framesRef = useRef<CameraFrames | null>(null);
   const tracking = useRef<Tracking>(freshTracking());
   const modeRef = useRef<Mode>("camera");
   const offset = useRef({ left: 0, top: 0, width: 1, height: 1 });
-  const flags = useRef({ names: false, versus: false, locked: false });
+  const flags = useRef({ locked: false });
   const matches = useRef(new Map<string, CodeMatch>());
   const pointer = useRef<{ x: number; y: number; at: number } | null>(null);
+  const frameHandler = useRef<((frame: Frame) => void) | null>(null);
 
   const [mode, setMode] = useState<Mode>("camera");
   const [live, setLive] = useState(false);
@@ -181,8 +152,6 @@ export default function QrFaceOff({
   const [locked, setLocked] = useState(false);
   const [hint, setHint] = useState(false);
   const [code, setCode] = useState<CodeMatch | null>(null);
-  const [names, setNames] = useState(false);
-  const [versus, setVersus] = useState(false);
   const [tapeOn, setTapeOn] = useState(false);
   const [debug, setDebug] = useState<string | null>(null);
   const bout = bouts[index];
@@ -236,35 +205,21 @@ export default function QrFaceOff({
     sceneRef.current = scene;
     const params = new URLSearchParams(window.location.search);
     const debugging = params.has("debug");
+    // Debugging aids only: the table grid that shows any swim, a frozen
+    // moment of the entrance, and a fixed angle on the on-screen stage.
+    if (debugging) {
+      scene.setGrid(params.has("grid"));
+      const at = params.get("t");
+      if (at !== null && Number.isFinite(Number(at))) scene.freeze(Number(at));
+    }
+    const rawPose = debugging && params.has("raw");
+    const debugYaw = debugging && params.get("yaw") !== null ? Number(params.get("yaw")) : null;
+    const debugElevation = debugging && params.get("elev") !== null ? Number(params.get("elev")) : null;
     layout();
 
-    // `reach` is which way the label runs from its anchor: a red plate ends at
-    // the fighter, a blue one starts there, and the V is centred on its point.
-    const place = (
-      node: HTMLDivElement | null,
-      point: ScreenPoint,
-      opacity: number,
-      reach: "left" | "right" | "both",
-    ) => {
-      if (!node) return;
-      const { left, width } = offset.current;
-      const visibleWidth = root.current?.clientWidth ?? width;
-      const span = (node.firstElementChild as HTMLElement | null)?.offsetWidth ?? 0;
-      const margin = 10;
-      const min = -left + margin + (reach === "left" ? span : reach === "both" ? span / 2 : 0);
-      const max = -left + visibleWidth - margin - (reach === "right" ? span : reach === "both" ? span / 2 : 0);
-      // Kept on screen even where the cover-fitted picture runs off the side.
-      const x = Math.min(Math.max(point.x, min), Math.max(min, max));
-      // A fighter who has gone off the edge takes the name with them, rather
-      // than leaving it pinned to the side of the screen over somebody else's.
-      const onScreen =
-        point.x > -left - 40 && point.x < -left + visibleWidth + 40 && point.y > -40;
-      node.style.transform = `translate3d(${x}px, ${point.y}px, 0)`;
-      node.style.opacity = point.visible && onScreen ? String(opacity) : "0";
-    };
-
-    const handle = (detections: Detection[], now: number) => {
+    const handle = (detections: Detection[], frame: Frame) => {
       const t = tracking.current;
+      const now = performance.now();
       let mine: Detection | null = null;
       let other: CodeMatch | null = null;
       for (const detection of detections) {
@@ -285,14 +240,16 @@ export default function QrFaceOff({
         return;
       }
       t.hits++;
-      const since = t.lastSeen === null ? Infinity : now - t.lastSeen;
+      const since = t.lastSeen === null ? Infinity : frame.at - t.lastSeen;
       if (since > SNAP_AFTER_MS) t.filter.reset();
       if (since > HOLD_MS + FADE_OUT_MS) t.acquiredAt = now;
       if (since > REPLAY_AFTER_MS) sceneRef.current?.replay();
       t.near = mine.corners;
-      const corners = t.filter.filter(mine.corners, now / 1000);
-      const h = homography(UNIT_SQUARE, corners);
-      if (!h || !t.k) return;
+      if (!t.k) return;
+      // The measured pattern centres where the reader gives them, else the corners.
+      const points = mine.points ?? { code: UNIT_SQUARE, image: mine.corners };
+      const h = homography(points.code, points.image);
+      if (!h) return;
       const pose = poseFromHomography(h, t.k);
       if (!pose || pose.t[2] <= 0) return;
 
@@ -312,9 +269,36 @@ export default function QrFaceOff({
           }
         }
       }
-      sceneRef.current?.setAnchor(modelViewMatrix(pose));
-      t.lastSeen = now;
+      const filtered = t.filter.filter(pose, frame.at / 1000);
+      frame.pose = rawPose ? pose : filtered;
+      t.lastSeen = frame.at;
     };
+
+    // Every frame the camera delivers is offered to the reader if it is free.
+    const onFrame = (frame: Frame) => {
+      const t = tracking.current;
+      const reader = readerRef.current;
+      const element = video.current;
+      if (!reader || !element || t.busy) return;
+      t.busy = true;
+      frame.pending = true;
+      const started = performance.now();
+      reader
+        .read(element, t.near)
+        .then((detections) => {
+          t.reads++;
+          t.readMs = performance.now() - started;
+          handle(detections, frame);
+        })
+        .catch(() => {
+          t.near = null;
+        })
+        .finally(() => {
+          t.busy = false;
+          frame.pending = false;
+        });
+    };
+    frameHandler.current = onFrame;
 
     let frame = 0;
     const tick = (now: number) => {
@@ -323,48 +307,27 @@ export default function QrFaceOff({
       let opacity = 1;
       if (modeRef.current === "screen") {
         const { width, height } = offset.current;
-        scene.setAnchor(stageMatrix(now / 1000, STAGE_FOV, width / height));
+        const seconds = now / 1000;
+        const yaw = debugYaw ?? STAGE_YAW + Math.sin(seconds * 0.3) * 0.22;
+        const elevation = debugElevation ?? STAGE_ELEVATION;
+        scene.setVideo(null);
+        scene.setAnchor(stageMatrix(yaw, elevation, STAGE_FOV, width / height));
       } else {
-        const reader = readerRef.current;
-        const element = video.current;
-        if (reader && element && element.readyState >= 2 && !t.busy) {
-          t.busy = true;
-          const started = performance.now();
-          reader
-            .read(element, t.near)
-            .then((detections) => {
-              t.reads++;
-              t.readMs = performance.now() - started;
-              handle(detections, performance.now());
-            })
-            .catch(() => {
-              t.near = null;
-            })
-            .finally(() => {
-              t.busy = false;
-            });
-        }
-        opacity = trackingOpacity(
-          t.lastSeen === null ? null : now - t.lastSeen,
-          now - t.acquiredAt,
-        );
+        const chosen = framesRef.current?.choose(now, (at) => t.filter.predict(at / 1000)) ?? null;
+        scene.setVideo(chosen ? chosen.texture : "black");
+        opacity = trackingOpacity(t.lastSeen === null ? null : now - t.lastSeen, now - t.acquiredAt);
         if (opacity === 0) scene.setAnchor(null);
+        else if (chosen?.pose) scene.setAnchor(modelViewMatrix(chosen.pose));
       }
 
-      let result: FrameResult;
       try {
-        result = scene.render(now, opacity);
+        scene.render(now, opacity);
       } catch {
         return;
       }
-      place(redPlate.current, result.red, opacity, "left");
-      place(bluePlate.current, result.blue, opacity, "right");
-      place(versusMark.current, result.versus, opacity, "both");
 
       const f = flags.current;
       const isLocked = modeRef.current === "camera" && opacity > 0;
-      if (result.entrance.names !== f.names) setNames((f.names = result.entrance.names));
-      if (result.entrance.versus !== f.versus) setVersus((f.versus = result.entrance.versus));
       if (isLocked !== f.locked) setLocked((f.locked = isLocked));
 
       if (now - t.windowStart >= 1000) {
@@ -409,25 +372,18 @@ export default function QrFaceOff({
     if (!scene || !bout) return;
     let cancelled = false;
     setTapeOn(false);
-    flags.current.names = false;
-    flags.current.versus = false;
-    setNames(false);
-    setVersus(false);
     scene.setTape(null);
     void scene
-      .setFighters([
-        { corner: "red", src: bout.red.portrait.src, cutout: bout.red.portrait.kind === "cutout" },
-        { corner: "blue", src: bout.blue.portrait.src, cutout: bout.blue.portrait.kind === "cutout" },
-      ])
+      .setBout(bout, eventName)
       .catch(() => {
         // A picture that will not load leaves the stage empty for this bout;
-        // the names and the arrows still work.
+        // the bout line and the arrows still work.
         if (!cancelled) setNotice(FACE_OFF_COPY.failed);
       });
     return () => {
       cancelled = true;
     };
-  }, [bout]);
+  }, [bout, eventName]);
 
   useEffect(() => {
     sceneRef.current?.setTape(tapeOn && bout?.tape ? bout.tape : null);
@@ -436,7 +392,6 @@ export default function QrFaceOff({
   // The camera, whenever the mode asks for it.
   useEffect(() => {
     modeRef.current = mode;
-    sceneRef.current?.setFloor(mode === "screen");
     sceneRef.current?.replay();
     layout();
     if (mode !== "camera") return;
@@ -468,6 +423,16 @@ export default function QrFaceOff({
           return;
         }
         readerRef.current = reader;
+        const scene = sceneRef.current;
+        if (scene) {
+          const query = new URLSearchParams(window.location.search);
+          const strict = query.has("debug") && query.has("strict")
+            ? { ready: () => !tracking.current.busy }
+            : null;
+          const frames = new CameraFrames(element, scene.renderer, (frame) => frameHandler.current?.(frame), strict);
+          framesRef.current = frames;
+          frames.start();
+        }
         tracking.current.startedAt = performance.now();
         layout();
         setLive(true);
@@ -483,6 +448,8 @@ export default function QrFaceOff({
       stream?.getTracks().forEach((track) => track.stop());
       readerRef.current?.dispose();
       readerRef.current = null;
+      framesRef.current?.dispose();
+      framesRef.current = null;
       if (element) element.srcObject = null;
     };
   }, [mode, layout]);
@@ -540,9 +507,7 @@ export default function QrFaceOff({
       ref={root}
       className={cx(
         "fixed inset-0 z-[65] touch-none select-none overflow-hidden",
-        mode === "screen"
-          ? "bg-[radial-gradient(ellipse_at_50%_40%,#1a1d24_0%,#07080a_70%)]"
-          : "bg-black",
+        "bg-black",
       )}
       role="dialog"
       aria-label={FACE_OFF_COPY.title}
@@ -555,33 +520,10 @@ export default function QrFaceOff({
           muted
           playsInline
           autoPlay
-          className={cx("absolute inset-0 h-full w-full", mode === "screen" && "hidden")}
+          // Drawn by the canvas, frame by frame; the element only has to keep playing.
+          className="absolute inset-0 h-full w-full opacity-0"
         />
         <canvas ref={canvas} className="absolute inset-0 h-full w-full" />
-        {bout ? (
-          <>
-            <div ref={redPlate} className="pointer-events-none absolute left-0 top-0 opacity-0" aria-hidden>
-              <div className="absolute bottom-0 right-0 w-max max-w-[42vw]">
-                <Plate key={`${bout.number}-red-${names}`} fighter={bout.red} on={names} />
-              </div>
-            </div>
-            <div ref={bluePlate} className="pointer-events-none absolute left-0 top-0 opacity-0" aria-hidden>
-              <div className="absolute bottom-0 left-0 w-max max-w-[42vw]">
-                <Plate key={`${bout.number}-blue-${names}`} fighter={bout.blue} on={names} />
-              </div>
-            </div>
-            <div ref={versusMark} className="pointer-events-none absolute left-0 top-0 opacity-0" aria-hidden>
-              {versus ? (
-                <span
-                  key={bout.number}
-                  className="anim-stamp display text-gold absolute -translate-x-1/2 -translate-y-1/2 text-5xl [text-shadow:0_0_18px_rgba(240,192,74,0.75),0_2px_10px_#000]"
-                >
-                  V
-                </span>
-              ) : null}
-            </div>
-          </>
-        ) : null}
       </div>
 
       <div className="pointer-events-none absolute inset-0 flex flex-col justify-between">

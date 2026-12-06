@@ -271,31 +271,222 @@ export class OneEuro {
 }
 
 /**
- * Eight One Euro filters, one per corner coordinate.
- *
- * The corners are smoothed rather than the pose: they are the thing the noise is
- * actually in, they are plain numbers that average honestly, and a pose rebuilt
- * from smoothed corners is a real pose — averaging rotations component by
- * component is not.
+ * Where the code's measured patterns sit, in the same units as UNIT_SQUARE:
+ * the three finder centres and the bottom-right alignment centre, in the same
+ * order as the corners. A detector's outer corners are extrapolated from these
+ * four, so a pose built straight from them uses what was actually seen.
+ * Version 1 codes have no alignment pattern, so there is nothing to measure
+ * and the caller keeps the corners.
  */
-export class CornerFilter {
-  private readonly filters: OneEuro[];
+export function patternPoints(version: number): Quad | null {
+  if (!Number.isInteger(version) || version < 2 || version > 40) return null;
+  const n = 17 + 4 * version;
+  const at = (column: number, row: number): Point => ({ x: column / n - 0.5, y: 0.5 - row / n });
+  return [at(3.5, 3.5), at(n - 3.5, 3.5), at(n - 6.5, n - 6.5), at(3.5, n - 3.5)];
+}
 
-  constructor(minCutoff = 1.2, beta = 0.02) {
-    this.filters = Array.from({ length: 8 }, () => new OneEuro(minCutoff, beta));
+// ---------------------------------------------------------------- rotations
+
+export type Quat = readonly [number, number, number, number];
+
+/** The rotation [r1 r2 r3] as a unit quaternion (x, y, z, w). */
+export function quatFromPose(pose: Pick<Pose, "r1" | "r2" | "r3">): Quat {
+  const { r1, r2, r3 } = pose;
+  const m00 = r1[0], m10 = r1[1], m20 = r1[2];
+  const m01 = r2[0], m11 = r2[1], m21 = r2[2];
+  const m02 = r3[0], m12 = r3[1], m22 = r3[2];
+  const trace = m00 + m11 + m22;
+  let q: [number, number, number, number];
+  if (trace > 0) {
+    const s = 0.5 / Math.sqrt(trace + 1);
+    q = [(m21 - m12) * s, (m02 - m20) * s, (m10 - m01) * s, 0.25 / s];
+  } else if (m00 > m11 && m00 > m22) {
+    const s = 2 * Math.sqrt(1 + m00 - m11 - m22);
+    q = [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s];
+  } else if (m11 > m22) {
+    const s = 2 * Math.sqrt(1 + m11 - m00 - m22);
+    q = [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s];
+  } else {
+    const s = 2 * Math.sqrt(1 + m22 - m00 - m11);
+    q = [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s];
+  }
+  const length = Math.hypot(...q);
+  return q.map((value) => value / length) as unknown as Quat;
+}
+
+export function rotationFromQuat(q: Quat): Pick<Pose, "r1" | "r2" | "r3"> {
+  const [x, y, z, w] = q;
+  return {
+    r1: [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)],
+    r2: [2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)],
+    r3: [2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)],
+  };
+}
+
+const qdot = (a: Quat, b: Quat) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+
+/** The angle between two rotations, in radians. */
+export function quatAngle(a: Quat, b: Quat): number {
+  return 2 * Math.acos(Math.min(1, Math.abs(qdot(a, b))));
+}
+
+/** Spherical interpolation, the short way round. `t` may run past 1 to extrapolate. */
+export function slerp(a: Quat, b: Quat, t: number): Quat {
+  let target = b;
+  let cos = qdot(a, b);
+  if (cos < 0) {
+    target = b.map((value) => -value) as unknown as Quat;
+    cos = -cos;
+  }
+  if (cos > 0.9995) {
+    const out = a.map((value, i) => value + (target[i]! - value) * t);
+    const length = Math.hypot(...out);
+    return out.map((value) => value / length) as unknown as Quat;
+  }
+  const angle = Math.acos(cos);
+  const sin = Math.sin(angle);
+  const wa = Math.sin((1 - t) * angle) / sin;
+  const wb = Math.sin(t * angle) / sin;
+  const out = a.map((value, i) => value * wa + target[i]! * wb);
+  const length = Math.hypot(...out);
+  return out.map((value) => value / length) as unknown as Quat;
+}
+
+function euroAlpha(cutoff: number, dt: number): number {
+  const tau = 1 / (2 * Math.PI * cutoff);
+  return 1 / (1 + tau / dt);
+}
+
+/**
+ * The One Euro filter applied to the pose itself rather than to the corners.
+ *
+ * The fighters stand more than twice the code's height above it, so a tremor
+ * in the code's tilt that moves its corners by a fraction of a pixel swings a
+ * head by several. Rotation is therefore filtered on its own, as a rotation,
+ * and harder than position when the phone is still; both open up as soon as it
+ * moves, so the picture and the hologram stay together.
+ *
+ * It also remembers how fast the pose is changing, so a camera frame that
+ * arrives before its own detection can be drawn with where the code is about
+ * to be (`predict`) rather than where it was.
+ */
+export class PoseFilter {
+  private q: Quat | null = null;
+  private t: [number, number, number] = [0, 0, 0];
+  private last = 0;
+  private angular = 0;
+  private linear = 0;
+  private omega: [number, number, number] = [0, 0, 0];
+  private velocity: [number, number, number] = [0, 0, 0];
+
+  constructor(
+    private readonly rotation = { minCutoff: 1, beta: 20 },
+    private readonly translation = { minCutoff: 2, beta: 4 },
+  ) {}
+
+  filter(pose: Pose, seconds: number): Pose {
+    const q = quatFromPose(pose);
+    if (!this.q) {
+      this.q = q;
+      this.t = [pose.t[0], pose.t[1], pose.t[2]];
+      this.last = seconds;
+      this.angular = 0;
+      this.linear = 0;
+      this.omega = [0, 0, 0];
+      this.velocity = [0, 0, 0];
+      return { ...rotationFromQuat(q), t: [...this.t] };
+    }
+    const dt = Math.max(seconds - this.last, 1e-3);
+    this.last = seconds;
+
+    // Distance is measured in code widths, so a centimetre matters less at
+    // arm's length: speed is taken relative to how far away the code is.
+    const range = Math.max(1, Math.hypot(...this.t));
+    const rawAngular = quatAngle(this.q, q) / dt;
+    const rawLinear = Math.hypot(pose.t[0] - this.t[0], pose.t[1] - this.t[1], pose.t[2] - this.t[2]) / dt / range;
+    const d = euroAlpha(1.5, dt);
+    this.angular += d * (rawAngular - this.angular);
+    this.linear += d * (rawLinear - this.linear);
+
+    const previousQ = this.q;
+    const previousT = this.t;
+    const ra = euroAlpha(this.rotation.minCutoff + this.rotation.beta * this.angular, dt);
+    const ta = euroAlpha(this.translation.minCutoff + this.translation.beta * this.linear * 10, dt);
+    this.q = slerp(this.q, q, ra);
+    this.t = [0, 1, 2].map((i) => previousT[i]! + (pose.t[i]! - previousT[i]!) * ta) as [number, number, number];
+
+    // Velocities for prediction, smoothed so one noisy read does not fling it.
+    const v = euroAlpha(4, dt);
+    const step = quatToVector(relative(previousQ, this.q));
+    for (let i = 0; i < 3; i++) {
+      this.omega[i] = this.omega[i]! + v * (step[i]! / dt - this.omega[i]!);
+      this.velocity[i] = this.velocity[i]! + v * ((this.t[i]! - previousT[i]!) / dt - this.velocity[i]!);
+    }
+    return { ...rotationFromQuat(this.q), t: [...this.t] };
   }
 
-  filter(corners: Quad, seconds: number): Quad {
-    const out = corners.map((corner, i) => ({
-      x: this.filters[i * 2]!.filter(corner.x, seconds),
-      y: this.filters[i * 2 + 1]!.filter(corner.y, seconds),
-    }));
-    return [out[0]!, out[1]!, out[2]!, out[3]!];
+  /** Where the pose is expected to be at `seconds`, no more than a tenth of a second ahead. */
+  predict(seconds: number): Pose | null {
+    if (!this.q) return null;
+    const ahead = Math.min(Math.max(seconds - this.last, 0), 0.1);
+    const turn = vectorToQuat(this.omega.map((w) => w * ahead) as unknown as Vec3);
+    const q = multiply(turn, this.q);
+    return {
+      ...rotationFromQuat(q),
+      t: [0, 1, 2].map((i) => this.t[i]! + this.velocity[i]! * ahead) as unknown as Vec3,
+    };
   }
 
   reset(): void {
-    for (const filter of this.filters) filter.reset();
+    this.q = null;
   }
+}
+
+function multiply(a: Quat, b: Quat): Quat {
+  const [ax, ay, az, aw] = a;
+  const [bx, by, bz, bw] = b;
+  return [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ];
+}
+
+/** The rotation taking `from` to `to`, applied on the left. */
+function relative(from: Quat, to: Quat): Quat {
+  const inverse: Quat = [-from[0], -from[1], -from[2], from[3]];
+  return multiply(to, inverse);
+}
+
+/** A rotation as axis times angle. */
+function quatToVector(q: Quat): Vec3 {
+  const sign = q[3] < 0 ? -1 : 1;
+  const w = Math.min(1, Math.abs(q[3]));
+  const angle = 2 * Math.acos(w);
+  const s = Math.sqrt(Math.max(1 - w * w, 0));
+  if (s < 1e-8) return [0, 0, 0];
+  return [(q[0] * sign * angle) / s, (q[1] * sign * angle) / s, (q[2] * sign * angle) / s];
+}
+
+function vectorToQuat(v: Vec3): Quat {
+  const angle = Math.hypot(v[0], v[1], v[2]);
+  if (angle < 1e-10) return [0, 0, 0, 1];
+  const s = Math.sin(angle / 2) / angle;
+  return [v[0] * s, v[1] * s, v[2] * s, Math.cos(angle / 2)];
+}
+
+/**
+ * The code-plane homography a pose implies, picture pixels from code units:
+ * K·[r1 r2 t]. Row-major, like `homography`.
+ */
+export function homographyFromPose(pose: Pose, k: Intrinsics): Mat3 {
+  const { r1, r2, t } = pose;
+  return [
+    k.f * r1[0] + k.cx * r1[2], k.f * r2[0] + k.cx * r2[2], k.f * t[0] + k.cx * t[2],
+    k.f * r1[1] + k.cy * r1[2], k.f * r2[1] + k.cy * r2[2], k.f * t[1] + k.cy * t[2],
+    r1[2], r2[2], t[2],
+  ];
 }
 
 // ---------------------------------------------------------------- holding on
@@ -308,7 +499,7 @@ export class CornerFilter {
 export const HOLD_MS = 1200;
 export const FADE_OUT_MS = 400;
 export const FADE_IN_MS = 160;
-/** Lost for longer than this and the corner filter starts again rather than gliding across. */
+/** Lost for longer than this and the pose filter starts again rather than gliding across. */
 export const SNAP_AFTER_MS = 300;
 
 /**
