@@ -337,13 +337,16 @@ export function BoutCard({
           picture, the same rule the face-off page stages bouts by. */}
       {hasFaceOff(card, bout) ? (
         <div className="-mt-1 px-4 pb-3">
-          <Link
-            href={`/e/${card.event.slug}/face-off?bout=${bout.number}`}
+          {/* A full page load, not a client-side one: the camera is allowed by
+              the face-off page's own Permissions-Policy header, and a soft
+              navigation keeps the programme's, which refuses it. */}
+          <a
+            href={`/e/${card.event.slug}/face-off?bout=${bout.number}&live=1`}
             className="label hover:text-chalk inline-flex items-center gap-1.5 transition-colors"
           >
-            Face-off
+            Live face-off
             <span aria-hidden>›</span>
-          </Link>
+          </a>
         </div>
       ) : null}
 
