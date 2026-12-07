@@ -42,14 +42,14 @@
   },
   "dependencies": {
     "@opennextjs/cloudflare": "1.20.16",
-    "drizzle-orm": "^0.45.2",
+    "drizzle-orm": "^0.45.4",
     "jsqr": "1.4.0",
     "mind-ar": "1.2.5",
     "next": "16.4.5",
     "qrcode": "^1.5.4",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "three": "0.160.1"
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261104.1",
@@ -61,7 +61,7 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@types/three": "0.160.0",
+    "@types/three": "0.187.0",
     "drizzle-kit": "^0.31.10",
     "eslint": "^9",
     "eslint-config-next": "16.4.5",
