@@ -15,6 +15,7 @@ import * as THREE from "three";
 import { buildBust, type Bust } from "@/components/face-off/bust";
 import { appFonts } from "@/components/face-off/canvas";
 import { Compositor } from "@/components/face-off/compositor";
+import type { Figure } from "@/components/face-off/figure";
 import {
   ART_HALF,
   COLOURS,
@@ -28,6 +29,7 @@ import {
   type TapeLayout,
 } from "@/components/face-off/panels";
 import type { FaceOffBout } from "@/lib/face-off";
+import { FIGURE_APART_M, FIGURE_HEIGHT, FIGURE_OPEN, figureClipAt, figuresFor } from "@/lib/figures";
 import {
   arenaAt,
   arenaScale,
@@ -53,6 +55,9 @@ const GOLD = new THREE.Color(COLOURS.gold);
 const FENCE_HEIGHT = 0.85;
 const SPOT_HEIGHT = 4.8;
 const MAX_TAPE_ROWS = 3;
+/** Each surname's wall: narrow enough, and near enough the middle, that neither runs off a phone held upright. */
+const WALL_WIDTH = 1.62;
+const WALL_X = 0.86;
 
 export type FrameResult = { arena: Arena; seconds: number; running: boolean };
 export type ArenaPick = Corner | "versus" | null;
@@ -412,7 +417,9 @@ type Corners<T> = Record<Corner, T>;
 
 type Cast = {
   group: THREE.Group;
-  busts: Corners<Bust>;
+  /** Busts, or figures where both corners have one made: never one of each. */
+  busts: Corners<Bust> | null;
+  figures: Corners<Figure> | null;
   walls: Corners<THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>>;
   plates: Corners<THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>>;
   tape: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial> | null;
@@ -460,6 +467,12 @@ export class QrScene {
   private readonly focus: Corners<number> = { red: 0, blue: 0 };
   private lastNow = 0;
   private readonly raycaster = new THREE.Raycaster();
+  /** What lights a figure as a body: the busts are their own light and ignore these. */
+  private readonly lights = new THREE.Group();
+  private readonly hip = new THREE.Vector3();
+  private readonly rim = new THREE.Vector3();
+  private readonly normalMatrix = new THREE.Matrix3();
+  private readonly flip = new THREE.Matrix4().makeScale(1, -1, 1);
 
   constructor(canvas: HTMLCanvasElement) {
     this.compositor = new Compositor(canvas);
@@ -474,6 +487,17 @@ export class QrScene {
     this.anchor.add(this.stage);
     this.scene.add(this.anchor);
     this.stage.add(this.fixtures);
+
+    // An arena's rig for the figures: a warm key from above and in front, a
+    // cooler one straight down, and enough fill that a shadow is skin, not a hole.
+    const key = new THREE.DirectionalLight(0xfff0dc, 4.0);
+    key.position.set(0.4, 5, 3.2);
+    const top = new THREE.DirectionalLight(0xdfe8ff, 1.5);
+    top.position.set(0, 6, -0.8);
+    const fill = new THREE.AmbientLight(0xffe2d2, 0.75);
+    this.lights.add(key, key.target, top, top.target, fill);
+    this.lights.visible = false;
+    this.stage.add(this.lights);
 
     // Eight posts of light at the octagon's corners, and the fence between them.
     const corners = octagon(OCTAGON_RADIUS);
@@ -636,19 +660,24 @@ export class QrScene {
     this.fonts ??= appFonts();
     const fonts = await this.fonts;
     const renderer = this.renderer;
-    const [red, blue] = await Promise.all([
-      buildBust(bout.red.portrait.src, "red", CORNER.red, renderer),
-      buildBust(bout.blue.portrait.src, "blue", CORNER.blue, renderer),
-    ]);
+    const figures = await this.loadFigures(bout);
+    const busts = figures
+      ? null
+      : await Promise.all([
+          buildBust(bout.red.portrait.src, "red", CORNER.red, renderer),
+          buildBust(bout.blue.portrait.src, "blue", CORNER.blue, renderer),
+        ]).then(([red, blue]) => ({ red, blue }));
     if (ticket !== this.loading) {
-      red.dispose();
-      blue.dispose();
+      for (const made of [figures, busts]) {
+        made?.red.dispose();
+        made?.blue.dispose();
+      }
       return;
     }
     const group = new THREE.Group();
     const wall = (corner: Corner) => {
       const panel = surnameWall(bout[corner], fonts, renderer);
-      const width = 2.05;
+      const width = WALL_WIDTH;
       const mesh = new THREE.Mesh(
         new THREE.PlaneGeometry(width, width / panel.aspect),
         additive(shader(wallFragment, { map: { value: panel.map }, strength: { value: 0 }, time: { value: 0 }, flash: { value: 0 } }, textVertex)),
@@ -708,11 +737,14 @@ export class QrScene {
       group.add(mesh);
       return mesh;
     };
-    for (const bust of [red, blue]) group.add(bust.group);
+    for (const made of [figures, busts]) {
+      if (made) group.add(made.red.group, made.blue.group);
+    }
     const cast: Cast = {
       stories: { red: story("red"), blue: story("blue") },
       group,
-      busts: { red, blue },
+      busts,
+      figures,
       walls: { red: wall("red"), blue: wall("blue") },
       plates: { red: plate("red"), blue: plate("blue") },
       tape,
@@ -725,12 +757,15 @@ export class QrScene {
     const previous = this.cast;
     if (previous) {
       this.stage.remove(previous.group);
-      previous.busts.red.dispose();
-      previous.busts.blue.dispose();
+      for (const made of [previous.figures, previous.busts]) {
+        made?.red.dispose();
+        made?.blue.dispose();
+      }
       dispose(previous.group);
       previous.art.dispose();
     }
     this.cast = cast;
+    this.lights.visible = !!figures;
     this.selected = null;
     this.focus.red = 0;
     this.focus.blue = 0;
@@ -738,6 +773,33 @@ export class QrScene {
     this.compositor.setArt(cast.art, ART_HALF);
     this.pendingEntrance = true;
     this.entranceStart = null;
+  }
+
+  /**
+   * Both corners' figures, where both have one made, or null for busts. Loaded
+   * only then, so a bout of busts never fetches the loader; and a figure that
+   * fails to arrive is a bout of busts, not a broken page.
+   */
+  private async loadFigures(bout: FaceOffBout): Promise<Corners<Figure> | null> {
+    const files = figuresFor(bout);
+    if (!files) return null;
+    try {
+      const { loadFigure } = await import("@/components/face-off/figure");
+      const tallest = Math.max(bout.red.heightCm ?? 0, bout.blue.heightCm ?? 0, 150) / 100;
+      const unit = FIGURE_HEIGHT / tallest;
+      const [red, blue] = await Promise.all([loadFigure(files.red, CORNER.red, unit), loadFigure(files.blue, CORNER.blue, unit)]);
+      for (const [figure, side] of [
+        [red, -1],
+        [blue, 1],
+      ] as const) {
+        // Facing each other along the card's bottom edge, each turned open a little towards whoever is looking.
+        figure.group.position.set(side * FIGURE_APART_M * unit, 0, -0.12);
+        figure.group.rotation.y = -side * (Math.PI / 2 - FIGURE_OPEN);
+      }
+      return { red, blue };
+    } catch {
+      return null;
+    }
   }
 
   /** Plays the bout's tale of the tape on a screen above the fighters, or takes it away. */
@@ -798,8 +860,8 @@ export class QrScene {
     const ndc = new THREE.Vector2((x / this.compositor.width) * 2 - 1, 1 - (y / this.compositor.height) * 2);
     this.raycaster.setFromCamera(ndc, this.camera);
     const targets: { object: THREE.Object3D; pick: ArenaPick }[] = [
-      { object: cast.busts.red.group, pick: "red" },
-      { object: cast.busts.blue.group, pick: "blue" },
+      { object: cast.figures?.red.target ?? cast.busts!.red.group, pick: "red" },
+      { object: cast.figures?.blue.target ?? cast.busts!.blue.group, pick: "blue" },
       { object: this.versusGlow, pick: "versus" },
     ];
     let best: { distance: number; pick: ArenaPick } | null = null;
@@ -808,6 +870,11 @@ export class QrScene {
       if (hit && (!best || hit.distance < best.distance)) best = { distance: hit.distance, pick: target.pick };
     }
     return best?.pick ?? null;
+  }
+
+  /** Whether the bout on stage is two full figures rather than two busts. */
+  get standing(): boolean {
+    return !!this.cast?.figures;
   }
 
   /** Brings a fighter forward with their story beside them, or puts them back. */
@@ -858,7 +925,9 @@ export class QrScene {
         const e = this.anchor.matrix.elements;
         const depthAt = (height: number) => -(e[14]! + e[10]! * height);
         const first = arenaScale(depthAt(0), this.camera.fov, this.fit);
-        this.stage.scale.setScalar(arenaScale(depthAt(BUST_HEIGHT * 0.35 * first), this.camera.fov, this.fit));
+        // Figures are seen from above and foreshortened; a little larger, with the cage running off the sides.
+        const larger = this.cast.figures ? 1.15 : 1;
+        this.stage.scale.setScalar(arenaScale(depthAt(BUST_HEIGHT * 0.35 * first), this.camera.fov, this.fit) * larger);
       }
     }
     const running = this.entranceStart === null ? 0 : (now - this.entranceStart) / 1000;
@@ -895,7 +964,19 @@ export class QrScene {
       u.sweep!.value = sweep;
     }
 
+    const figures = this.cast?.figures ?? null;
     const xs: Corners<number> = { red: cornerX("red", a.push), blue: cornerX("blue", a.push) };
+    if (figures) {
+      // The clip moves the body, so where a figure stands is read back from its hips.
+      for (const corner of ["red", "blue"] as const) {
+        const figure = figures[corner];
+        const at = figureClipAt(seconds, corner, figure.clips);
+        figure.pose(at.clip, at.time);
+        figure.group.position.z = -0.12 + this.focus[corner] * 0.3;
+        figure.group.updateMatrixWorld(true);
+        xs[corner] = this.hip.copy(figure.hips(this.hip)).applyMatrix4(this.inverse).x;
+      }
+    }
     for (const corner of ["red", "blue"] as const) {
       const x = xs[corner];
       const side = corner === "red" ? -1 : 1;
@@ -917,21 +998,23 @@ export class QrScene {
 
       const ring = this.rings[corner];
       ring.mesh.position.x = x;
-      ring.material.uniforms.strength!.value = Math.min(1, a.posts + reveal) * P;
+      ring.material.uniforms.strength!.value = Math.min(1, a.posts + reveal) * P * (figures ? 0.55 : 1);
       ring.material.uniforms.time!.value = time;
       const curtain = this.curtains[corner];
       curtain.mesh.position.x = x;
-      curtain.material.uniforms.strength!.value = reveal * P;
+      // A figure stands on its own feet: the curtain of light is only there while it arrives.
+      const arriving = figures ? Math.min(1, reveal * (1 - reveal) * 4) : 1;
+      curtain.material.uniforms.strength!.value = reveal * P * arriving;
       curtain.material.uniforms.time!.value = time;
       const riser = this.risers[corner].material as THREE.ShaderMaterial;
       riser.uniforms.centre!.value.set(x, 0, 0);
       riser.uniforms.rise!.value = BUST_HEIGHT * 0.55;
       riser.uniforms.time!.value = time;
-      riser.uniforms.strength!.value = Math.min(1, reveal * 2) * P;
+      riser.uniforms.strength!.value = Math.min(1, reveal * 2) * P * arriving;
       const glow = this.glows[corner];
       glow.mesh.position.set(x, 0, -0.35);
       glow.mesh.rotation.y = Math.atan2(this.eye.x - x, this.eye.z);
-      glow.material.uniforms.strength!.value = reveal * 0.32 * P;
+      glow.material.uniforms.strength!.value = reveal * (figures ? 0.2 : 0.32) * P;
     }
 
     this.beam.uniforms.strength!.value =
@@ -940,42 +1023,67 @@ export class QrScene {
 
     const cast = this.cast;
     if (cast) {
+      if (cast.figures) {
+        this.flip.makeScale(1, -1, 1);
+        for (const corner of ["red", "blue"] as const) {
+          const figure = cast.figures[corner];
+          const side = corner === "red" ? -1 : 1;
+          const reveal = corner === "red" ? a.red : a.blue;
+          const other = corner === "red" ? "blue" : "red";
+          const u = figure.uniforms;
+          u.stageInverse.value.copy(this.inverse);
+          u.mirror.value.copy(this.stage.matrixWorld).multiply(this.flip).multiply(this.inverse);
+          u.revealHeight.value = reveal >= 1 ? 1e6 : reveal * FIGURE_HEIGHT * 1.12;
+          // Each corner's own colour, from behind and outside it. The camera never moves, so world space is view space.
+          this.normalMatrix.getNormalMatrix(this.stage.matrixWorld);
+          u.rimDirection.value.copy(this.rim.set(side * 1.0, 0.45, -0.9).applyMatrix3(this.normalMatrix).normalize());
+          u.rimStrength.value = 1.15 + 0.7 * this.focus[corner];
+          u.kitRim.value = 0.45;
+          u.exposure.value = (0.25 + 0.75 * a.spots) * (1 + 0.25 * this.focus[corner]);
+          u.reflection.value = 0.3 * a.iris;
+          figure.group.visible = reveal > 0;
+          figure.setOpacity(P * (1 - 0.6 * this.focus[other]));
+        }
+      }
       for (const corner of ["red", "blue"] as const) {
-        const bust = cast.busts[corner];
         const side = corner === "red" ? -1 : 1;
         const x = xs[corner];
         const idle = idleMotion(time, corner);
         const reveal = corner === "red" ? a.red : a.blue;
-        bust.group.position.set(x, 0, 0);
-        // A phone looks down on a table card from well above, and a bust stood
-        // bolt upright is then mostly the top of a head. Each one leans back,
-        // its face turned up towards the phone, so the faces meet the eye.
-        const elevation = Math.atan2(this.eye.y, Math.hypot(this.eye.x, this.eye.z));
-        const tilt = Math.min(0.7, Math.max(0, (elevation - 0.2) * 0.85));
-        bust.group.rotation.set(-tilt, -side * TURN_IN * a.turn, 0, "YXZ");
-        const u = bust.material.uniforms;
-        u.time!.value = time;
-        u.reveal!.value = reveal;
-        u.glitch!.value = this.reducedMotion ? 0 : glitchAt(seconds, corner);
-        const other = corner === "red" ? "blue" : "red";
-        u.opacity!.value = P * (1 - 0.65 * this.focus[other]);
-        u.stepIn!.value = this.focus[corner];
-        u.boost!.value = this.focus[corner];
-        u.breath!.value = idle.breath;
-        u.lean!.value = idle.lean * a.push;
-        u.sway!.value = idle.sway;
+        const bust = cast.busts?.[corner];
+        if (bust) {
+          bust.group.position.set(x, 0, 0);
+          // A phone looks down on a table card from well above, and a bust stood
+          // bolt upright is then mostly the top of a head. Each one leans back,
+          // its face turned up towards the phone, so the faces meet the eye.
+          const elevation = Math.atan2(this.eye.y, Math.hypot(this.eye.x, this.eye.z));
+          const tilt = Math.min(0.7, Math.max(0, (elevation - 0.2) * 0.85));
+          bust.group.rotation.set(-tilt, -side * TURN_IN * a.turn, 0, "YXZ");
+          const u = bust.material.uniforms;
+          u.time!.value = time;
+          u.reveal!.value = reveal;
+          u.glitch!.value = this.reducedMotion ? 0 : glitchAt(seconds, corner);
+          const other = corner === "red" ? "blue" : "red";
+          u.opacity!.value = P * (1 - 0.65 * this.focus[other]);
+          u.stepIn!.value = this.focus[corner];
+          u.boost!.value = this.focus[corner];
+          u.breath!.value = idle.breath;
+          u.lean!.value = idle.lean * a.push;
+          u.sway!.value = idle.sway;
+        }
 
         const wall = cast.walls[corner];
         const slam = a.walls;
-        wall.position.set(side * 1.04, 2.05, -1.6);
-        wall.rotation.y = -side * 0.18;
+        // Above a figure's head, where a bust's wall stands behind its shoulders.
+        wall.position.set(side * WALL_X, cast.figures ? 2.72 : 2.05, -1.6);
+        wall.rotation.y = -side * 0.12;
         wall.scale.setScalar(1 + (1 - Math.min(slam, 1)) * 0.5);
         wall.material.uniforms.strength!.value = Math.min(1, slam) * 0.95 * P;
         wall.material.uniforms.flash!.value = Math.max(0, 1 - Math.abs(slam - 1) * 6) * (seconds < 3.6 ? 1 : 0);
         wall.material.uniforms.time!.value = time;
 
         const plate = cast.plates[corner];
-        plate.position.set(side * 1.42, 0.16, 1.25);
+        plate.position.set(side * (cast.figures ? 1.3 : 1.42), 0.16, cast.figures ? 0.75 : 1.25);
         plate.rotation.set(-0.55, -side * 0.38, 0, "YXZ");
         plate.material.uniforms.reveal!.value = a.plates;
         plate.material.uniforms.time!.value = time;
@@ -988,17 +1096,24 @@ export class QrScene {
         if (!story.visible) continue;
         // Beside the fighter who was tapped, over the other one's corner, facing the phone.
         const side = corner === "red" ? 1 : -1;
-        story.position.set(side * 0.7, 1.15, 1.1);
-        const dx = this.eye.x - side * 0.7;
+        // Smaller and nearer the middle beside a figure, where the view is closer in.
+        const sx = side * (cast.figures ? 0.4 : 0.7);
+        story.scale.setScalar(cast.figures ? 0.7 : 1);
+        story.position.set(sx, 1.15, 1.1);
+        const dx = this.eye.x - sx;
         const dz = this.eye.z - 1.1;
         story.rotation.set(-Math.atan2(this.eye.y - 1.15, Math.hypot(dx, dz)), Math.atan2(dx, dz), 0, "YXZ");
         story.material.uniforms.reveal!.value = f;
         story.material.uniforms.time!.value = time;
       }
       if (cast.tape && cast.layout) {
-        const height = 1.22 / cast.layout.aspect;
-        cast.tape.position.set(0, 0.06 + height / 2, 0.95);
-        cast.tape.rotation.set(-0.18, 0, 0);
+        const height = ((cast.figures ? 0.84 : 1) * 1.22) / cast.layout.aspect;
+        cast.tape.scale.setScalar(cast.figures ? 0.84 : 1);
+        // Stood up in front of busts; laid back on the canvas in front of figures, whose legs it would otherwise hide.
+        const tilt = cast.figures ? 1.0 : 0.18;
+        const foot = cast.figures ? 1.0 : 0.95 + (height / 2) * Math.sin(0.18);
+        cast.tape.position.set(0, 0.06 + (height / 2) * Math.cos(tilt), foot - (height / 2) * Math.sin(tilt));
+        cast.tape.rotation.set(-tilt, 0, 0);
         const u = cast.tape.material.uniforms;
         // Stepped back out of the way while a fighter's story is open.
         u.reveal!.value = Math.min(1, a.tape * 3) * (1 - Math.max(this.focus.red, this.focus.blue));
@@ -1011,7 +1126,7 @@ export class QrScene {
 
     // Between the heads and a little behind them, so from the side the nearer
     // fighter's head hides it rather than it sitting on their face.
-    this.versus.position.set(0, 2.05, -0.55);
+    this.versus.position.set(0, figures ? 2.7 : 2.05, -0.55);
     this.versus.rotation.y = Math.atan2(this.eye.x, this.eye.z + 0.55);
     this.versus.scale.setScalar(Math.max(0.001, a.versus));
     this.versus.material.uniforms.strength!.value = Math.min(1, a.versus) * P;
@@ -1067,8 +1182,10 @@ export class QrScene {
   dispose() {
     this.clearTape();
     if (this.cast) {
-      this.cast.busts.red.dispose();
-      this.cast.busts.blue.dispose();
+      for (const made of [this.cast.figures, this.cast.busts]) {
+        made?.red.dispose();
+        made?.blue.dispose();
+      }
       this.cast.art.dispose();
     }
     dispose(this.scene);
@@ -1080,18 +1197,20 @@ export class QrScene {
  * The on-screen stage: the card on a dark table, seen from a little above,
  * turning slowly, or turned by hand. `yaw` and `elevation` in radians.
  */
-export function stageMatrix(yaw: number, elevation: number, verticalFov: number, aspect: number): number[] {
+export function stageMatrix(yaw: number, elevation: number, verticalFov: number, aspect: number, standing = false, close = 0): number[] {
   const halfV = Math.tan((verticalFov * Math.PI) / 360);
   const halfH = halfV * aspect;
-  const target = new THREE.Vector3(0, 1.0, 0.5);
+  // Two figures squared up are a narrower picture than two busts side by side, so the view comes in.
+  const target = standing ? new THREE.Vector3(0, 1.12, 0.5) : new THREE.Vector3(0, 1.0, 0.5);
   // Close enough that the fighters fill a phone held upright, the cage running off its sides.
-  const distance = Math.max(1.95 / halfH, 1.9 / halfV) + 0.8;
+  const distance = standing ? Math.max(1.42 / halfH, 1.9 / halfV) + 0.5 : Math.max(1.95 / halfH, 1.9 / halfV) + 0.8;
+  if (close) target.set(close * 0.42, 2.0, 0.15);
   const eye = new THREE.Vector3(
     Math.sin(yaw) * Math.cos(elevation),
     Math.sin(elevation),
     Math.cos(yaw) * Math.cos(elevation),
   )
-    .multiplyScalar(distance)
+    .multiplyScalar(close ? 2.1 : distance)
     .add(target);
   const camera = new THREE.Matrix4().lookAt(eye, target, new THREE.Vector3(0, 1, 0));
   camera.setPosition(eye);

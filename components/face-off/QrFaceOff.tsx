@@ -240,6 +240,8 @@ export default function QrFaceOff({
     const rawPose = debugging && params.has("raw");
     const debugYaw = debugging && params.get("yaw") !== null ? Number(params.get("yaw")) : null;
     const debugElevation = debugging && params.get("elev") !== null ? Number(params.get("elev")) : null;
+    // For looking a figure in the face: ?debug=1&close=red brings the on-screen view up to that corner's head.
+    const debugClose = debugging ? ({ red: -1, blue: 1 } as Record<string, number>)[params.get("close") ?? ""] ?? 0 : 0;
     layout();
 
     const handle = (detections: Detection[], frame: Frame) => {
@@ -339,7 +341,7 @@ export default function QrFaceOff({
         const yaw = debugYaw ?? STAGE_YAW + o.yaw + Math.sin(seconds * 0.3) * 0.22 * idle;
         const elevation = debugElevation ?? STAGE_ELEVATION + o.elevation;
         scene.setVideo(null);
-        scene.setAnchor(stageMatrix(yaw, elevation, STAGE_FOV, width / height));
+        scene.setAnchor(stageMatrix(yaw, elevation, STAGE_FOV, width / height, scene.standing, debugClose));
       } else {
         const chosen = framesRef.current?.choose(now, (at) => t.filter.predict(at / 1000)) ?? null;
         scene.setVideo(chosen ? chosen.texture : "black");
