@@ -81,18 +81,16 @@ export function surnameWall(fighter: FaceOffFighter, fonts: Fonts, renderer: THR
   context.textAlign = "center";
   const y = H / 2 + size * 0.36;
   const gradient = context.createLinearGradient(0, H / 2 - size * 0.4, 0, H / 2 + size * 0.4);
-  gradient.addColorStop(0, "#ffffff");
-  gradient.addColorStop(0.35, red ? COLOURS.red : COLOURS.blue);
+  gradient.addColorStop(0, red ? "#ffb0a8" : "#a9c8ff");
+  gradient.addColorStop(0.3, red ? COLOURS.red : COLOURS.blue);
   gradient.addColorStop(1, red ? "#7a0910" : "#0b2f75");
-  context.shadowColor = red ? COLOURS.red : COLOURS.blue;
-  context.shadowBlur = 40;
+  // No glow drawn in: the bloom makes one, and a second one here only softens the letters' edges.
   context.fillStyle = gradient;
   context.fillText(text, W / 2, y);
-  context.shadowBlur = 0;
   // Scan lines cut through the letters.
   context.globalCompositeOperation = "destination-out";
-  context.fillStyle = "rgba(0,0,0,0.55)";
-  for (let line = 0; line < H; line += 9) context.fillRect(0, line, W, 3);
+  context.fillStyle = "rgba(0,0,0,0.38)";
+  for (let line = 0; line < H; line += 9) context.fillRect(0, line, W, 2);
   context.globalCompositeOperation = "source-over";
   return { map: texture(element, renderer), aspect: W / H };
 }
@@ -366,6 +364,14 @@ export const ART_HALF = 3.4;
  * The canvas's top is the far side of the table, so it all reads the right
  * way up to whoever is holding the phone.
  */
+/**
+ * How far towards the viewer the show's name and the sponsor's are painted.
+ * Close in behind the tale of the tape: any nearer the canvas's edge and, with
+ * the code in the middle of the picture, they sit under the page's own controls.
+ */
+const TITLE_Z = 1.22;
+const SPONSOR_Z = 1.5;
+
 export function tableArt(eventName: string, sponsor: string | undefined, fonts: Fonts, renderer: THREE.WebGLRenderer): THREE.Texture {
   const S = 1024;
   const scale = S / (ART_HALF * 2);
@@ -408,18 +414,18 @@ export function tableArt(eventName: string, sponsor: string | undefined, fonts: 
 
   const title = layer((context) => {
     const text = eventName.toUpperCase();
-    const [x, y] = at(0, 1.55);
-    fit(context, text, (s) => `${s}px ${fonts.display}`, 0.26 * scale, 2.1 * scale);
+    const [x, y] = at(0, TITLE_Z);
+    fit(context, text, (s) => `${s}px ${fonts.display}`, 0.2 * scale, 1.8 * scale);
     context.fillText(text, x, y);
   });
 
   const presented = layer((context) => {
     if (!sponsor) return;
-    const [x, y] = at(0, 2.05);
-    context.font = `500 ${Math.round(0.09 * scale)}px ${fonts.mono}`;
-    spaced(context, "PRESENTED BY", x, y - 0.17 * scale, 0.035 * scale, "center");
-    fit(context, sponsor.toUpperCase(), (s) => `${s}px ${fonts.display}`, 0.24 * scale, 2.0 * scale);
-    context.fillText(sponsor.toUpperCase(), x, y + 0.06 * scale);
+    const [x, y] = at(0, SPONSOR_Z);
+    context.font = `500 ${Math.round(0.07 * scale)}px ${fonts.mono}`;
+    spaced(context, "PRESENTED BY", x, y - 0.14 * scale, 0.028 * scale, "center");
+    fit(context, sponsor.toUpperCase(), (s) => `${s}px ${fonts.display}`, 0.19 * scale, 1.8 * scale);
+    context.fillText(sponsor.toUpperCase(), x, y + 0.04 * scale);
   });
 
   const lens = layer((context) => {
