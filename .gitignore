@@ -76,3 +76,6 @@ cloudflare-env.d.ts
 
 # The plaintext list behind scripts/denylist.json. Never commit it.
 /denylist.local.txt
+
+# Blender leaves these beside the figure scripts
+__pycache__/
