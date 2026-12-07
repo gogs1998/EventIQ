@@ -192,8 +192,8 @@ export function tapePanel(bout: FaceOffBout, fonts: Fonts, renderer: THREE.WebGL
   context.beginPath();
   context.roundRect(pad, pad, W - pad * 2, H - pad * 2, 30);
   const glass = context.createLinearGradient(0, 0, 0, H);
-  glass.addColorStop(0, "rgba(18,21,28,0.95)");
-  glass.addColorStop(1, "rgba(5,6,9,0.92)");
+  glass.addColorStop(0, "rgba(18,21,28,0.99)");
+  glass.addColorStop(1, "rgba(5,6,9,0.97)");
   context.fillStyle = glass;
   context.fill();
   context.lineWidth = 3;

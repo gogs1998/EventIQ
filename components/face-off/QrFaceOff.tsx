@@ -155,6 +155,7 @@ export default function QrFaceOff({
   const opacityRef = useRef(0);
   const orbit = useRef({ yaw: 0, elevation: 0, touchedAt: -Infinity });
   const boutRef = useRef<FaceOffBout | undefined>(undefined);
+  const composeRef = useRef<(() => Promise<HTMLCanvasElement | null>) | null>(null);
 
   const [mode, setMode] = useState<Mode>("camera");
   const [live, setLive] = useState(false);
@@ -229,8 +230,12 @@ export default function QrFaceOff({
       scene.setGrid(params.has("grid"));
       const at = params.get("t");
       if (at !== null && Number.isFinite(Number(at))) scene.freeze(Number(at));
-      (window as unknown as { __faceOffFreeze?: (seconds: number | null) => void }).__faceOffFreeze = (seconds) =>
-        scene.freeze(seconds);
+      const hooks = window as unknown as {
+        __faceOffFreeze?: (seconds: number | null) => void;
+        __faceOffCapture?: () => Promise<string | null>;
+      };
+      hooks.__faceOffFreeze = (seconds) => scene.freeze(seconds);
+      hooks.__faceOffCapture = async () => (await composeRef.current?.())?.toDataURL("image/jpeg", 0.9) ?? null;
     }
     const rawPose = debugging && params.has("raw");
     const debugYaw = debugging && params.get("yaw") !== null ? Number(params.get("yaw")) : null;
@@ -568,38 +573,48 @@ export default function QrFaceOff({
    * The camera picture and the hologram as one photograph, with the show's
    * name along the foot, to share or keep. Made on the phone and never sent.
    */
-  async function captureMoment() {
+  async function composeMoment(): Promise<HTMLCanvasElement | null> {
     const scene = sceneRef.current;
     const host = root.current;
-    if (!scene || !host || !bout || busy) return;
+    if (!scene || !host || !bout) return null;
+    const { left, top } = offset.current;
+    const shot = scene.capture(performance.now(), opacityRef.current, {
+      x: Math.max(0, -left),
+      y: Math.max(0, -top),
+      width: Math.min(host.clientWidth, offset.current.width),
+      height: Math.min(host.clientHeight, offset.current.height),
+    });
+    const fonts = await appFonts();
+    const strip = Math.round(shot.height * 0.07);
+    const out = document.createElement("canvas");
+    out.width = shot.width;
+    out.height = shot.height + strip;
+    const context = out.getContext("2d")!;
+    context.drawImage(shot, 0, 0);
+    context.fillStyle = "#07080a";
+    context.fillRect(0, shot.height, out.width, strip);
+    context.fillStyle = "#e8121f";
+    context.fillRect(0, shot.height, out.width / 2, Math.max(2, strip * 0.05));
+    context.fillStyle = "#1668f0";
+    context.fillRect(out.width / 2, shot.height, out.width / 2, Math.max(2, strip * 0.05));
+    const text = selfieStrip(eventName, bout).toUpperCase();
+    context.fillStyle = "#f4f5f7";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    fitText(context, text, fonts.display, Math.round(strip * 0.5), out.width * 0.9);
+    context.fillText(text, out.width / 2, shot.height + strip / 2 + 2);
+    return out;
+  }
+  useEffect(() => {
+    composeRef.current = composeMoment;
+  });
+
+  async function captureMoment() {
+    if (!bout || busy) return;
     setBusy(true);
     try {
-      const { left, top } = offset.current;
-      const shot = scene.capture(performance.now(), opacityRef.current, {
-        x: Math.max(0, -left),
-        y: Math.max(0, -top),
-        width: Math.min(host.clientWidth, offset.current.width),
-        height: Math.min(host.clientHeight, offset.current.height),
-      });
-      const fonts = await appFonts();
-      const strip = Math.round(shot.height * 0.07);
-      const out = document.createElement("canvas");
-      out.width = shot.width;
-      out.height = shot.height + strip;
-      const context = out.getContext("2d")!;
-      context.drawImage(shot, 0, 0);
-      context.fillStyle = "#07080a";
-      context.fillRect(0, shot.height, out.width, strip);
-      context.fillStyle = "#e8121f";
-      context.fillRect(0, shot.height, out.width / 2, Math.max(2, strip * 0.05));
-      context.fillStyle = "#1668f0";
-      context.fillRect(out.width / 2, shot.height, out.width / 2, Math.max(2, strip * 0.05));
-      const text = selfieStrip(eventName, bout).toUpperCase();
-      context.fillStyle = "#f4f5f7";
-      context.textAlign = "center";
-      context.textBaseline = "middle";
-      fitText(context, text, fonts.display, Math.round(strip * 0.5), out.width * 0.9);
-      context.fillText(text, out.width / 2, shot.height + strip / 2 + 2);
+      const out = await composeMoment();
+      if (!out) return;
       const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, "image/jpeg", 0.92));
       if (!blob) return;
       const file = new File([blob], selfieFileName(slug, bout), { type: "image/jpeg" });

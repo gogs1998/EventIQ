@@ -113,7 +113,7 @@ const fenceFragment = /* glsl */ `
     float d1 = abs(fract(g.x + g.y) - 0.5);
     float d2 = abs(fract(g.x - g.y) - 0.5);
     float d = min(d1, d2);
-    float line = 1.0 - smoothstep(0.0, fwidth(g.x + g.y) * 1.2, d);
+    float line = 1.0 - smoothstep(0.0, fwidth(g.x + g.y) * 1.2 + 1e-4, d);
     float fade = pow(1.0 - vUv.y, 1.7);
     float rail = exp(-(rise - vUv.y) * 70.0) + exp(-vUv.y * 50.0) * 0.6;
     float a = angle + (vUv.x - 0.5) * 0.785;
@@ -335,8 +335,9 @@ const particleVertex = /* glsl */ `
     }
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     gl_Position = projectionMatrix * mv;
-    gl_PointSize = max(1.0, size * pointScale / max(-mv.z, 0.05));
-    vAlpha = alpha;
+    // Never a blot across the lens: capped in size, and gone before it gets close.
+    gl_PointSize = clamp(size * pointScale / max(-mv.z, 0.05), 1.0, 18.0);
+    vAlpha = alpha * smoothstep(1.5, 3.0, -mv.z / max(length(modelViewMatrix[0].xyz), 0.001));
   }
 `;
 
@@ -429,8 +430,7 @@ export class QrScene {
   private readonly anchor = new THREE.Group();
   private readonly stage = new THREE.Group();
   private readonly fixtures = new THREE.Group();
-  private readonly posts: THREE.Mesh[] = [];
-  private readonly postMaterial: THREE.ShaderMaterial;
+  private readonly posts: { mesh: THREE.Mesh; material: THREE.ShaderMaterial; at: THREE.Vector2 }[] = [];
   private readonly fences: { mesh: THREE.Mesh; material: THREE.ShaderMaterial; normal: THREE.Vector2 }[] = [];
   private readonly spots: Corners<{ group: THREE.Group; material: THREE.ShaderMaterial; haze: THREE.Points }>;
   private readonly beam: THREE.ShaderMaterial;
@@ -451,6 +451,10 @@ export class QrScene {
   private tape: { video: HTMLVideoElement; mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; shown: number; want: boolean } | null = null;
   private readonly inverse = new THREE.Matrix4();
   private readonly eye = new THREE.Vector3();
+  private readonly eyeFlat = new THREE.Vector2();
+  private readonly spotTarget = new THREE.Vector3();
+  private readonly down = new THREE.Vector3(0, -1, 0);
+  private readonly buffer = new THREE.Vector2();
   private loading = 0;
   private selected: Corner | null = null;
   private readonly focus: Corners<number> = { red: 0, blue: 0 };
@@ -472,16 +476,16 @@ export class QrScene {
     this.stage.add(this.fixtures);
 
     // Eight posts of light at the octagon's corners, and the fence between them.
-    this.postMaterial = additive(shader(postFragment, { colour: { value: new THREE.Color(1, 0.9, 0.7) }, strength: { value: 0 } }));
     const corners = octagon(OCTAGON_RADIUS);
     for (const corner of corners) {
       const geometry = new THREE.CylinderGeometry(0.022, 0.03, 1, 10, 1, true);
       geometry.translate(0, 0.5, 0);
-      const post = new THREE.Mesh(geometry, this.postMaterial);
-      post.position.set(corner.x, 0, corner.z);
-      post.renderOrder = 3;
-      this.posts.push(post);
-      this.fixtures.add(post);
+      const material = additive(shader(postFragment, { colour: { value: new THREE.Color(1, 0.9, 0.7) }, strength: { value: 0 } }));
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(corner.x, 0, corner.z);
+      mesh.renderOrder = 3;
+      this.posts.push({ mesh, material, at: new THREE.Vector2(corner.x, corner.z).normalize() });
+      this.fixtures.add(mesh);
     }
     corners.forEach((a, i) => {
       const b = corners[(i + 1) % corners.length]!;
@@ -577,12 +581,12 @@ export class QrScene {
     this.glows = { red: glow("red"), blue: glow("blue") };
 
     this.versus = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.85, 0.85),
+      new THREE.PlaneGeometry(0.7, 0.7),
       additive(shader(versusFragment, { map: { value: null }, strength: { value: 0 }, time: { value: 0 } }, textVertex)),
     );
     this.versus.renderOrder = 9;
     this.versusGlow = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.6, 1.6),
+      new THREE.PlaneGeometry(1.3, 1.3),
       additive(shader(spriteFragment, { colour: { value: GOLD }, strength: { value: 0 } }, textVertex)),
     );
     this.versusGlow.renderOrder = 8;
@@ -874,10 +878,13 @@ export class QrScene {
     this.eye.set(0, 0, 0).applyMatrix4(this.inverse);
 
     const P = present;
-    this.postMaterial.uniforms.strength!.value = a.posts * P;
-    for (const post of this.posts) post.scale.y = Math.max(0.001, a.posts * FENCE_HEIGHT * 1.08);
+    const eyeFlat = this.eyeFlat.set(this.eye.x, this.eye.z).normalize();
+    for (const post of this.posts) {
+      post.mesh.scale.y = Math.max(0.001, a.posts * FENCE_HEIGHT * 1.08);
+      // The posts nearest the phone would flare across the picture; only the far side of the cage has them.
+      post.material.uniforms.strength!.value = a.posts * P * (1 - Math.min(1, Math.max(0, (post.at.dot(eyeFlat) + 0.1) * 2.5)));
+    }
     const sweep = time * 0.7;
-    const eyeFlat = new THREE.Vector2(this.eye.x, this.eye.z).normalize();
     for (const fence of this.fences) {
       const u = fence.material.uniforms;
       // The panels between the viewer and the fighters are kept faint.
@@ -898,14 +905,13 @@ export class QrScene {
       const swing = (1 - a.spots) * 1.1 * side;
       // Hung behind and above the fighters, so a beam never passes near the phone.
       s.group.position.set(x * 0.8 + side * 0.6, SPOT_HEIGHT, -2.2);
-      const target = new THREE.Vector3(x + swing * 2.2, 0, 0.2 + Math.abs(swing) * 0.8);
-      const dir = target.sub(s.group.position).normalize();
-      s.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir);
+      const dir = this.spotTarget.set(x + swing * 2.2, 0, 0.2 + Math.abs(swing) * 0.8).sub(s.group.position).normalize();
+      s.group.quaternion.setFromUnitVectors(this.down, dir);
       s.material.uniforms.strength!.value = Math.min(1, a.spots * 1.4) * (0.22 + 0.06 * Math.sin(time * 1.3 + side)) * P;
       s.material.uniforms.time!.value = time;
       const hu = s.haze.material as THREE.ShaderMaterial;
       hu.uniforms.centre!.value.set(x, 0, 0);
-      hu.uniforms.rise!.value = SPOT_HEIGHT * 0.8;
+      hu.uniforms.rise!.value = SPOT_HEIGHT * 0.5;
       hu.uniforms.time!.value = time;
       hu.uniforms.strength!.value = a.spots * P;
 
@@ -1003,8 +1009,10 @@ export class QrScene {
       }
     }
 
-    this.versus.position.set(0, 1.95, 0.35);
-    this.versus.rotation.y = Math.atan2(this.eye.x, this.eye.z - 0.3);
+    // Between the heads and a little behind them, so from the side the nearer
+    // fighter's head hides it rather than it sitting on their face.
+    this.versus.position.set(0, 2.05, -0.55);
+    this.versus.rotation.y = Math.atan2(this.eye.x, this.eye.z + 0.55);
     this.versus.scale.setScalar(Math.max(0.001, a.versus));
     this.versus.material.uniforms.strength!.value = Math.min(1, a.versus) * P;
     this.versus.material.uniforms.time!.value = time;
@@ -1013,7 +1021,7 @@ export class QrScene {
     this.versusGlow.material.uniforms.strength!.value = Math.min(1, a.versus) * (0.35 + 0.1 * Math.sin(time * 2.1)) * P;
 
     // Points are sized in the scene target's pixels.
-    const targetHeight = this.renderer.getDrawingBufferSize(new THREE.Vector2()).y * 0.75;
+    const targetHeight = this.renderer.getDrawingBufferSize(this.buffer).y * 0.75;
     const pointScale = (targetHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360))) * this.stage.scale.x;
     for (const points of [this.risers.red, this.risers.blue, this.spots.red.haze, this.spots.blue.haze]) {
       (points.material as THREE.ShaderMaterial).uniforms.pointScale!.value = pointScale;

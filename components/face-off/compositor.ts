@@ -30,15 +30,21 @@ const fullscreenVertex = /* glsl */ `
 
 const downFragment = /* glsl */ `
   uniform sampler2D tSrc;
+  // One bad pixel (a NaN, or light added past what half floats hold) would
+  // otherwise be blurred by the bloom into a white disc the size of a thumb.
+  vec3 safe(vec3 c) {
+    if (!(c.r >= 0.0 && c.g >= 0.0 && c.b >= 0.0)) return vec3(0.0);
+    return min(c, vec3(16.0));
+  }
   uniform vec2 texel;
   uniform float threshold;
   varying vec2 vUv;
   void main() {
-    vec3 c = texture2D(tSrc, vUv).rgb * 4.0;
-    c += texture2D(tSrc, vUv + texel * vec2(1.0, 1.0)).rgb;
-    c += texture2D(tSrc, vUv + texel * vec2(-1.0, 1.0)).rgb;
-    c += texture2D(tSrc, vUv + texel * vec2(1.0, -1.0)).rgb;
-    c += texture2D(tSrc, vUv + texel * vec2(-1.0, -1.0)).rgb;
+    vec3 c = safe(texture2D(tSrc, vUv).rgb) * 4.0;
+    c += safe(texture2D(tSrc, vUv + texel * vec2(1.0, 1.0)).rgb);
+    c += safe(texture2D(tSrc, vUv + texel * vec2(-1.0, 1.0)).rgb);
+    c += safe(texture2D(tSrc, vUv + texel * vec2(1.0, -1.0)).rgb);
+    c += safe(texture2D(tSrc, vUv + texel * vec2(-1.0, -1.0)).rgb);
     c /= 8.0;
     if (threshold > 0.0) {
       float peak = max(c.r, max(c.g, c.b));
@@ -224,16 +230,17 @@ const compositeFragment = /* glsl */ `
       // Lock-on: brackets clamping onto the code, and a scan line down it.
       float s = 0.5 + 0.06 + 0.25 * (1.0 - clamp(brackets, 0.0, 1.2));
       vec2 a = abs(p);
-      float arm = 0.2;
-      float w = 0.028;
+      float arm = 0.26;
+      float w = 0.042;
       float lx = step(a.x, s + w) * step(s - w, a.x) * step(s - arm, a.y) * step(a.y, s + w);
       float ly = step(a.y, s + w) * step(s - w, a.y) * step(s - arm, a.x) * step(a.x, s + w);
       float bracket = max(lx, ly) * step(0.001, brackets) * (1.0 - lens * 0.85);
-      colour += gold * bracket * 1.6;
+      colour += gold * bracket * 2.2;
       if (scan > 0.0 && scan < 1.0 && a.x < 0.52) {
-        float line = exp(-abs(p.y - (0.5 - scan * 1.0)) * 60.0);
-        float trail = smoothstep(0.0, 0.25, p.y - (0.5 - scan)) * step(p.y, 0.5) * (1.0 - smoothstep(0.0, 0.35, p.y - (0.5 - scan)));
-        colour += gold * (line * 1.4 + trail * 0.25);
+        float front = 0.5 - scan;
+        float line = exp(-abs(p.y - front) * 45.0);
+        float trail = step(front, p.y) * step(p.y, 0.5) * exp(-(p.y - front) * 6.0);
+        colour += gold * (line * 2.2 + trail * 0.45);
       }
 
       if (grid > 0.5) {
@@ -252,6 +259,8 @@ const compositeFragment = /* glsl */ `
       scene.r = texture2D(tScene, uv + split).r;
       scene.b = texture2D(tScene, uv - split).b;
     }
+    if (!(scene.r >= 0.0 && scene.g >= 0.0 && scene.b >= 0.0 && scene.a >= 0.0)) scene = vec4(0.0);
+    scene.rgb = min(scene.rgb, vec3(16.0));
     colour = colour * (1.0 - clamp(scene.a, 0.0, 1.0)) + scene.rgb;
     colour += texture2D(tBloom, uv).rgb * bloomStrength;
     // A soft shoulder so the brightest light rolls off rather than clipping flat.
@@ -486,7 +495,8 @@ export class Compositor {
     for (const [i, level] of [l1, l2, l3].entries()) {
       down.tSrc!.value = source.texture;
       down.texel!.value.set(1 / source.width, 1 / source.height);
-      down.threshold!.value = i === 0 ? 0.85 : 0;
+      // Photographs top out at white; only light that has added up past it blooms.
+      down.threshold!.value = i === 0 ? (this.type === THREE.HalfFloatType ? 0.95 : 0.8) : 0;
       this.pass(this.down, level);
       source = level;
     }
