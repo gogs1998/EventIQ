@@ -28,8 +28,8 @@ export function figuresFor(bout: { red: { id: string }; blue: { id: string } }):
   return red && blue ? { red, blue } : null;
 }
 
-/** A figure's height on the card, in code widths, for the taller of the two. */
-export const FIGURE_HEIGHT = 2.3;
+/** A figure's height on the card, in code widths, for the taller of the two. At 2.3 a figure stood a quarter of a phone's height in the camera view and its face did not read. */
+export const FIGURE_HEIGHT = 3.0;
 /** How far each figure's root stands from the middle, in metres of the fighter's own scale. */
 export const FIGURE_APART_M = 0.74;
 /** How far each is turned open towards the spectator, in radians, so the faces read. */
