@@ -947,5 +947,8 @@
  "head_drop": 0.012,
  "highlight_knee": 1.18,
  "relight": 0.88,
- "relight_radius": 42
+ "relight_radius": 42,
+ "generated": {
+  "hair_down": true
+ }
 }

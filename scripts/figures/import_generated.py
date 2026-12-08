@@ -13,39 +13,43 @@ model chose (its <id>-meta.json records which). This script:
 
   1. imports it, turns it to face -Y like the base body, scales it to the fighter's
      stated height and stands its feet on the origin, drops loose fragments;
-  2. decimates it to the triangle budget (25k, the same order as the hand-built figures);
-  3. lowers the base body's arms to the generated figure's arm angle, then bends the
-     base body and its skeleton onto the generated figure's front silhouette with a
-     thin-plate spline through about thirty matched silhouette points (crotch, knees,
-     ankles, feet, hips, waist, armpits, shoulders, neck, head, hands);
-  4. copies the skin weights from the bent base body to the generated mesh (nearest
-     surface, interpolated), at most four bones per vertex, fingers folded into the hand
-     (a generated hand is a mitten, and curling fingers through it tears it);
-  5. optionally adds the corner-coloured gloves as shells, exactly as the hand-built
-     figures have them (kit.py), and shorts only if asked (the generated figure already
-     wears black shorts in its texture);
-  6. bakes the same written clips (motion.py: Idle, StepIn, Stare, StepBack) and exports
+  2. subdivides it once (the generator's 5k faces show their facets) and decimates it
+     back to the triangle budget, less the gloves';
+  3. lowers the base body's arms (held to 72 degrees, so they still stand clear of its
+     own hips), then bends the base body and its skeleton onto the generated figure's
+     front silhouette with a thin-plate spline through about thirty matched points; an
+     arm the generator fused to the hip borrows the other side's points, mirrored;
+  4. copies the skin weights from the bent base body (nearest surface), fingers folded
+     into the hand, then moves the hand bones onto the generated fist (fit_hand) and
+     separates the arms from the body below the armpits (separate_arms): every vertex
+     is arm or body, the mesh is split between them and each side capped, and where a
+     fist lay against the hip the surface is relaxed and repainted;
+  5. puts the photograph back on the face and chest and evens the unseen skin
+     (retexture.py; --photo none leaves the generated texture as it was);
+  6. adds the corner-coloured gloves as closed shells (kit.py), bakes the written clips
+     (motion.py: Idle, StepIn, Stare, StepBack) and exports
      public/face-off/figures/<id>.glb with the same exporter settings as build_figure.py,
      so lib/figures.ts and components/face-off/figure.ts load it unchanged.
 
-What will need tuning once real outputs arrive (written before any existed):
+What to look at per fighter (learnt on the first two):
   - FACING. The notebook guesses the front by matching renders to the input picture.
-    Check previews/<id>-front-check.png; if the figure comes in backwards or sideways,
-    pass --front-yaw <degrees> (the yaw in TRELLIS's z-up frame that faces the camera;
-    the meta file's front_yaw_deg is the default).
-  - THE SILHOUETTE FIT (silhouette_features). Thresholds are fractions of height chosen
-    for a standing A-pose. Arms that touch the hips, legs pressed together, or a wide
-    stance will move or drop features. Run with --stage fit first and look at
-    <work>/<id>-fit-before.png and -fit-after.png (base red, generated green, matched
-    points white); every dropped feature is logged.
-  - HAIR. Height is measured to the top of the mesh. Twists standing proud of the scalp
-    make the body slightly short: --hair 0.03 allows 3cm of it.
-  - WEIGHTS at the armpits and between the thighs, where nearest-surface transfer can
-    take the wrong limb's weight. Look at the Stare renders; widening --arms helps.
+    If the figure comes in backwards or sideways, pass --front-yaw <degrees> (the yaw in
+    TRELLIS's z-up frame that faces the camera; the meta file's front_yaw_deg is the default).
+  - THE SILHOUETTE FIT. Run with --stage fit and look at <work>/<id>-fit-before.png and
+    -fit-after.png (base red, generated green, matched points white). Every dropped or
+    mirrored feature is logged. FIGURE_DEBUG=<dir> also writes arm-classes.png, the
+    front view coloured body (green), arm (red, blue) and untouched (grey): a fist that
+    comes out green will stay on the hip in the guard.
+  - THE GUARD. Render the Stare clip from the front and close to the hands (--renders):
+    the arms leaving the hips is where a bad fit shows.
+  - THE PHOTOGRAPH FIT. Logged as overlap of the cut-out and the silhouette, body and
+    head (about 0.9 and 0.83-0.9 on the first two). Much lower and the eyes will not land.
+  - Per-fighter switches live in fighters/<id>.json under "generated": hair_down (hair
+    behind the neck onto the head), legs and arms (how far each is met by the chest's
+    tone, default 0.5), photo (strength), shorts (how much the shorts are darkened),
+    debug (writes where the photograph went, as a picture of the atlas).
   - MATERIAL. TRELLIS writes no metallic factor, which glTF reads as fully metallic;
     this script sets metallic 0 and roughness 0.55, like the skin of the hand-built ones.
-  - The texture's lighting is the photograph's and the generator's, baked in. The
-    browser's arena light goes over the top of it, as it does for the hand-built figures.
 
 Runs inside Blender 4.5's Python (bpy, numpy). Nothing here downloads anything.
 """
@@ -83,6 +87,8 @@ def arguments():
     ap.add_argument("--stage", choices=["fit", "all"], default="all", help="fit: stop after the fit, write pictures and the .blend")
     ap.add_argument("--out", help="output GLB (default public/face-off/figures/<id>.glb)")
     ap.add_argument("--quality", type=int, default=92, help="WEBP quality for the texture")
+    ap.add_argument("--subdivide", type=int, default=1, help="1: one level of smoothing subdivision before decimating to the budget")
+    ap.add_argument("--photo", help="the photograph the model was made from, with its cut-out in alpha (default <id>-fullbody-rgba.png beside --glb; 'none' to leave the texture as generated)")
     return ap.parse_args(argv)
 
 
@@ -193,6 +199,19 @@ def stand(gen, height, hair, body, log):
     co[:, 1] += np.mean(base[base_band, 1]) - np.mean(co[band, 1])
     F.set_coords(gen, co)
     log(f"scaled by {(height + hair) / span:.3f} to {height + hair:.3f}m")
+
+
+def subdivide(gen, log):
+    """One level of Catmull-Clark: the generator's 5k faces show their facets at the shoulders and the skull. UVs are carried straight, not smoothed, or every atlas seam would crawl."""
+    activate(gen)
+    mod = gen.modifiers.new("subdivide", "SUBSURF")
+    mod.levels = 1
+    mod.render_levels = 1
+    mod.uv_smooth = "NONE"
+    mod.boundary_smooth = "ALL"
+    have = tris(gen)
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    log(f"subdivided {have} -> {tris(gen)} triangles")
 
 
 def decimate(gen, budget, log):
@@ -354,6 +373,18 @@ def silhouette_features(sil, log, tag):
     return f
 
 
+def mirror_missing(f, log, tag):
+    """An arm fused to the hip on one side borrows the other side's arm points, mirrored about the crotch: a thin-plate spline with one arm unpinned swings that arm wide."""
+    cx = f["crotch"][0]
+    for name in ("pit", "arm_top", "hand", "elbow", "waist"):
+        for have, want in (("n", "p"), ("p", "n")):
+            if f"{name}_{have}" in f and f"{name}_{want}" not in f:
+                x, z = f[f"{name}_{have}"]
+                f[f"{name}_{want}"] = (2 * cx - x, z)
+                log(f"{tag}: '{name}_{want}' mirrored from the other side")
+    return f
+
+
 def arm_angle(f):
     """Degrees the arms hang below horizontal, from the silhouette: the base body's rest arms are lowered to match."""
     angles = []
@@ -451,6 +482,409 @@ def transfer_weights(body, gen, arm, log):
     log(f"weights copied: {len(gen.vertex_groups)} bones")
 
 
+def write_weights(gen, w, names):
+    """Replaces every vertex group's weights with the dense (verts, bones) array, at most four bones a vertex."""
+    w = w.copy()
+    if w.shape[1] > 4:
+        fifth = np.sort(w, axis=1)[:, -5][:, None]
+        w[w <= fifth] = 0
+    w /= np.maximum(w.sum(axis=1, keepdims=True), 1e-9)
+    for i, name in enumerate(names):
+        g = gen.vertex_groups[name]
+        g.remove(list(range(len(gen.data.vertices))))
+        nz = np.nonzero(w[:, i] > 0.005)[0]
+        for v in nz:
+            g.add([int(v)], float(w[v, i]), "REPLACE")
+
+
+def segment_distance(p, a, b):
+    ab = b - a
+    t = np.clip(((p - a) @ ab) / max(ab @ ab, 1e-12), 0, 1)
+    return np.linalg.norm(p - (a + t[:, None] * ab), axis=1)
+
+
+def arm_divide(sil, f, side, sign, h):
+    """Per height, the x between the arm and the body on one side of the front silhouette, where they are apart."""
+    cx = f["crotch"][0]
+    top, bottom = f[f"pit_{side}"][1], f[f"hand_{side}"][1] - 0.1 * h
+    zs = np.arange(bottom, top, sil.px)
+    out = np.full(len(zs), np.nan)
+    for i, z in enumerate(zs):
+        runs = sil.runs(z)
+        torso = containing(runs, cx)
+        if not torso:
+            continue
+        beside = [r for r in runs if (r[0] > torso[1] if sign > 0 else r[1] < torso[0]) and abs((r[0] + r[1]) / 2 - cx) < 0.35 * h]
+        if beside:
+            arm_run = min(beside, key=lambda r: r[0]) if sign > 0 else max(beside, key=lambda r: r[1])
+            out[i] = (torso[1] + arm_run[0]) / 2 if sign > 0 else (torso[0] + arm_run[1]) / 2
+    return zs, out
+
+
+def fit_hand(arm, co, f, h, divide, side, sign, s, log):
+    """
+    Moves the hand's bones onto the generated fist. The silhouette fit pins the hand where
+    the arm last stands clear of the hip, which with a fist against the thigh is the wrist
+    or above, so the base's hand ends up a hand's length too high: the fist then takes the
+    thigh's weight and stays behind when the guard comes up. The forearm is found clear of
+    the body, its line followed down, and the fist is what lies on that line below it.
+    """
+    zs, d = divide
+    hand_z = f[f"hand_{side}"][1]
+    boundary = np.interp(co[:, 2], zs, d)
+    clear = ((co[:, 0] - boundary) * sign > 0) & (co[:, 2] > hand_z) & (co[:, 2] < hand_z + 0.12 * h)
+    if clear.sum() < 30:
+        log(f"{side}: too little forearm clear of the body to find the fist; hand bones left where the fit put them")
+        return
+    centre = co[clear].mean(axis=0)
+    _, _, vt = np.linalg.svd(co[clear] - centre, full_matrices=False)
+    axis = vt[0] if vt[0][2] < 0 else -vt[0]  # pointing down the arm
+    t = (co - centre) @ axis
+    off = np.linalg.norm(co - centre - t[:, None] * axis, axis=1)
+    lowest = co[clear][:, 2].min()
+    fist = (off < 0.045 * h) & (co[:, 2] < lowest + 0.02 * h) & (co[:, 2] > lowest - 0.11 * h) & ((co[:, 0] - boundary) * sign > -0.03 * h)
+    if fist.sum() < 20:
+        log(f"{side}: no fist found below the forearm; hand bones left where the fit put them")
+        return
+    bottom = co[fist][:, 2].min()
+    fist_centre = co[fist].mean(axis=0)
+    # The wrist: on the forearm's line, a fist's height above the fist's lowest point.
+    tw = ((fist_centre - centre) @ axis) - 0.045 * h
+    wrist = centre + tw * axis
+    activate(arm)
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = arm.data.edit_bones
+    old = eb[f"hand_{s}"].head.copy()
+    delta = wrist - np.array(old)
+    eb[f"lowerarm_{s}"].tail = tuple(wrist)
+
+    def shift(bone):
+        roll = bone.roll
+        bone.head = tuple(np.array(bone.head) + delta)
+        bone.tail = tuple(np.array(bone.tail) + delta)
+        bone.roll = roll
+        for child in bone.children:
+            shift(child)
+
+    hand = eb[f"hand_{s}"]
+    for child in hand.children:
+        shift(child)
+    roll = hand.roll
+    hand.tail = tuple(np.array(hand.tail) + delta)
+    hand.head = tuple(wrist)
+    hand.roll = roll
+    bpy.ops.object.mode_set(mode="OBJECT")
+    log(f"{side}: hand bones moved {np.linalg.norm(delta) * 100:.1f}cm onto the fist ({int(fist.sum())} vertices, lowest at {bottom:.3f}m)")
+
+
+def separate_arms(gen, arm, sil, f, h, log):
+    """
+    An arm hanging close to the body takes some of the hip's weight by nearest surface, and
+    the hip some of the arm's: raised into a guard, a sheet of skin stretches from the
+    glove to the hip. Below the armpit, each vertex is either arm or body, decided on the
+    front silhouette (where an arm is fused to the hip, by the other side's gap, mirrored);
+    an arm vertex keeps only arm bones and a body vertex none. The faces that bridge the
+    two are cut and the holes closed, so the arm comes away clean.
+    """
+    names = [g.name for g in gen.vertex_groups]
+    w = F.weights(gen, names)
+    co = F.coords(gen)
+    cx = f["crotch"][0]
+    bones = arm.data.bones
+    left_sign = 1 if bones["hand_l"].head_local.x > 0 else -1
+    divides = {}
+    for side, sign in (("n", -1), ("p", 1)):
+        divides[sign] = arm_divide(sil, f, side, sign, h)
+    raw = dict(divides)
+    for sign in (-1, 1):
+        zs, d = raw[sign]
+        oz, od = raw[-sign]
+        miss = np.isnan(d)
+        om = ~np.isnan(od) if od is not None else None
+        if miss.any() and om is not None and om.any():
+            fill = np.interp(zs, oz[om], 2 * cx - od[om], left=np.nan, right=np.nan)
+            # Mirrored where the other side has a gap at this height; otherwise carried from this side's own nearest gap.
+            d = np.where(miss & ~np.isnan(fill), fill, d)
+        good = ~np.isnan(d)
+        if not good.any():
+            log(f"WARNING: no gap between arm and body on the {'+x' if sign > 0 else '-x'} side; arm weights left as copied")
+            divides[sign] = None
+            continue
+        d = np.interp(zs, zs[good], d[good])
+        divides[sign] = (zs, F.blur(d[:, None], 3)[:, 0] if len(d) > 8 else d)
+        log(f"{'+x' if sign > 0 else '-x'} side: gap found at {int(good.sum())} of {len(d)} heights ({int((~np.isnan(divides[sign][1])).sum())} after filling)")
+
+    for sign in (-1, 1):
+        if divides[sign] is not None:
+            fit_hand(arm, co, f, h, divides[sign], "p" if sign > 0 else "n", sign, "l" if sign == left_sign else "r", log)
+    bones = arm.data.bones
+
+    klass = np.zeros(len(co), dtype=np.int8)  # 0 untouched, 1 body, 2 arm on -x, 3 arm on +x
+    for sign in (-1, 1):
+        if divides[sign] is None:
+            continue
+        zs, d = divides[sign]
+        side = "p" if sign > 0 else "n"
+        pit_z = f[f"pit_{side}"][1] - 0.03 * h
+        lateral = (co[:, 0] - cx) * sign > 0
+        in_band = (co[:, 2] < pit_z) & lateral
+        boundary = np.interp(co[:, 2], zs, d)
+        is_arm = in_band & (co[:, 2] > zs[0]) & ((co[:, 0] - boundary) * sign > 0)
+        # Below the wrist the fist sits against the thigh: only what is near the hand bone is hand.
+        s = "l" if sign == left_sign else "r"
+        wrist = np.array(bones[f"hand_{s}"].head_local)
+        low = co[:, 2] < f[f"hand_{side}"][1]
+        knuckle = np.array(bones[f"middle_02_{s}"].head_local)
+        # The fist curls in past the forearm's gap, so there it is the nearer of hand and thigh, by distance to the bones.
+        d_hand = segment_distance(co, wrist, knuckle)
+        d_thigh = segment_distance(co, np.array(bones[f"thigh_{s}"].head_local), np.array(bones[f"thigh_{s}"].tail_local))
+        fist = in_band & low & (co[:, 2] > zs[0]) & (d_hand < 0.08 * h) & (d_hand < 1.0 * d_thigh)
+        is_arm = (is_arm & ~low) | fist
+        klass[is_arm] = 3 if sign > 0 else 2
+        klass[in_band & ~is_arm] = 1
+    klass = split_bridges(gen, klass, log)
+    w = F.weights(gen, names)
+    co = F.coords(gen)
+
+    arm_bones = {s: [n for n in names if n.startswith(("upperarm", "lowerarm", "hand")) and n.endswith(f"_{s}")] for s in ("l", "r")}
+    all_arm = set(arm_bones["l"]) | set(arm_bones["r"])
+    allowed_arm = {}
+    for s in ("l", "r"):
+        sign = left_sign if s == "l" else -left_sign
+        allowed_arm[3 if sign > 0 else 2] = arm_bones[s]
+    changed = 0
+    for k, allowed in ((1, [n for n in names if n not in all_arm and not n.startswith("clavicle")]), (2, allowed_arm[2]), (3, allowed_arm[3])):
+        rows = klass == k
+        if not rows.any():
+            continue
+        keep = np.array([n in allowed for n in names])
+        before = w[rows].copy()
+        w[np.ix_(rows, ~keep)] = 0
+        empty = rows & (w.sum(axis=1) < 1e-6)
+        if empty.any():
+            # Nothing allowed was copied here: the nearest allowed bone takes it.
+            cand = [n for n in allowed if n in bones]
+            dist = np.stack([segment_distance(co[empty], np.array(bones[n].head_local), np.array(bones[n].tail_local)) for n in cand], axis=1)
+            for j, v in enumerate(np.nonzero(empty)[0]):
+                w[v, names.index(cand[int(np.argmin(dist[j]))])] = 1
+        changed += int((np.abs(w[rows] - before).sum(axis=1) > 0.01).sum())
+    if os.environ.get("FIGURE_DEBUG"):
+        img = np.zeros((600, 400, 3))
+        colours = np.array([[0.4, 0.4, 0.4], [0.2, 0.8, 0.2], [0.9, 0.2, 0.2], [0.2, 0.3, 0.9]])
+        r = np.clip((h * 1.02 - co[:, 2]) / (h * 1.04) * 600, 0, 599).astype(int)
+        c = np.clip((co[:, 0] - cx) / (h * 0.7) * 400 + 200, 0, 399).astype(int)
+        order = np.argsort(-co[:, 1])
+        img[r[order], c[order]] = colours[klass[order]]
+        F.save_image(os.path.join(os.environ["FIGURE_DEBUG"], "arm-classes.png"), img)
+    write_weights(gen, w, names)
+    log(f"arms separated from the body: {int((klass >= 2).sum())} arm and {int((klass == 1).sum())} body vertices below the armpits, {changed} reweighted")
+    # Where a hand or forearm lay against the hip: the generator moulded the shorts round the
+    # fist and painted the fist on the hip. Raised into a guard, both are left behind.
+    near = np.full(len(co), np.inf)
+    for s_ in ("l", "r"):
+        for bone, reach in ((f"hand_{s_}", 0.075), (f"lowerarm_{s_}", 0.06)):
+            b = bones[bone]
+            tail = np.array(bones[f"middle_02_{s_}"].head_local) if bone.startswith("hand") else np.array(b.tail_local)
+            near = np.minimum(near, segment_distance(co, np.array(b.head_local), tail) / (reach * h))
+    contact = (klass == 1) & (near < 1)
+    relax(gen, contact, log)
+    return F.smoothstep(1.25, 0.8, near) * (klass == 1)
+
+
+def relax(gen, chosen, log, rounds=12):
+    """Smooths the chosen vertices towards their neighbours, the rest held: lumps where a fist was moulded into the hip go flat."""
+    co = F.coords(gen)
+    e = np.empty(len(gen.data.edges) * 2, dtype=np.int32)
+    gen.data.edges.foreach_get("vertices", e)
+    e = e.reshape(-1, 2)
+    degree = np.zeros(len(co))
+    np.add.at(degree, e[:, 0], 1)
+    np.add.at(degree, e[:, 1], 1)
+    for _ in range(rounds):
+        total = np.zeros_like(co)
+        np.add.at(total, e[:, 0], co[e[:, 1]])
+        np.add.at(total, e[:, 1], co[e[:, 0]])
+        mean = total / np.maximum(degree, 1)[:, None]
+        co[chosen] = co[chosen] * 0.4 + mean[chosen] * 0.6
+    F.set_coords(gen, co)
+    log(f"relaxed {int(chosen.sum())} vertices where a hand lay against the body")
+
+
+def boundary_loops(bm, tag):
+    """The open edges as closed rings of vertices. At a vertex where two openings touch, the walk keeps to faces on the side it came from."""
+    open_edges = {e for e in bm.edges if e.is_boundary}
+    at = {}
+    for e in open_edges:
+        for v in e.verts:
+            at.setdefault(v, []).append(e)
+    rings = []
+    while open_edges:
+        e = open_edges.pop()
+        side = e.link_faces[0][tag]
+        start, v = e.verts
+        ring = [start]
+        while v is not start:
+            ring.append(v)
+            options = [x for x in at[v] if x in open_edges]
+            if not options:
+                break
+            same = [x for x in options if x.link_faces[0][tag] == side]
+            e = (same or options)[0]
+            open_edges.discard(e)
+            v = e.other_vert(v)
+        if v is start:
+            rings.append(ring)
+    return rings
+
+
+def split_bridges(gen, klass, log):
+    """
+    Where an arm touches the body below the armpit, the surface runs from one into the other.
+    Each face is given to the side most of its corners are on, the mesh is split along the
+    line between arm faces and body faces, and each side's opening is capped on its own, so
+    the arm comes away from the hip clean and neither is left with a hole. Returns the
+    classes of the vertices the split leaves.
+    """
+    import bmesh
+
+    bm = bmesh.new()
+    bm.from_mesh(gen.data)
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    face_class = {}
+    for face in bm.faces:
+        ks = [int(klass[v.index]) for v in face.verts if klass[v.index]]
+        face_class[face.index] = max(set(ks), key=ks.count) if ks else 0
+    seam = []
+    for edge in bm.edges:
+        ks = {face_class[f.index] for f in edge.link_faces} - {0}
+        if len(ks) > 1 and 1 in ks:
+            seam.append(edge)
+    tag = bm.faces.layers.int.new("side")
+    for face in bm.faces:
+        face[tag] = face_class[face.index]
+    if not seam:
+        bm.free()
+        log("no arm touches the body")
+        return klass
+    bmesh.ops.split_edges(bm, edges=seam)
+    bm.verts.index_update()
+
+    def vertex_class(v):
+        ks = {f[tag] for f in v.link_faces} - {0}
+        return ks.pop() if len(ks) == 1 else (1 if 1 in ks else 0)
+
+    uv = bm.loops.layers.uv.active
+    deform = bm.verts.layers.deform.verify()
+    loops = boundary_loops(bm, tag)
+    made, slits = 0, 0
+
+    def cap(ring):
+        """A fan round a new vertex in the middle of an open ring, weighted as the ring is on average, so it bends with it."""
+        centre = bm.verts.new(sum((v.co for v in ring), ring[0].co * 0) / len(ring))
+        total = {}
+        for v in ring:
+            for group, weight in v[deform].items():
+                total[group] = total.get(group, 0.0) + weight / len(ring)
+        for group, weight in total.items():
+            centre[deform][group] = weight
+        near = next((f for v in ring for f in v.link_faces), None)
+        spot = sum((l[uv].uv for l in near.loops), near.loops[0][uv].uv * 0) / len(near.loops)
+        side = near[tag]
+        # Wound against the faces already on the ring's edges, so the cap faces outwards with them.
+        flip = False
+        for a_, b_ in zip(ring, ring[1:]):
+            edge = bm.edges.get((a_, b_))
+            if edge is not None and edge.link_faces:
+                flip = any(l.vert is a_ and l.link_loop_next.vert is b_ for f in edge.link_faces for l in f.loops)
+                break
+        for i, a_ in enumerate(ring):
+            b_ = ring[(i + 1) % len(ring)]
+            try:
+                face = bm.faces.new((b_, a_, centre) if flip else (a_, b_, centre))
+            except ValueError:
+                continue
+            face.smooth = True
+            face[tag] = side
+            for loop in face.loops:
+                loop[uv].uv = spot
+
+    for ring in loops:
+        if len(ring) < 3:
+            continue
+        classes = [vertex_class(v) for v in ring]
+        if len(set(classes) - {0}) <= 1:
+            cap(ring)
+            made += 1
+            continue
+        # A slit: one side arm, the other body, meeting at its ends. Each side is closed on its own.
+        slits += 1
+        n = len(ring)
+        start = next(i for i in range(n) if classes[i] != classes[i - 1])
+        ring = ring[start:] + ring[:start]
+        classes = classes[start:] + classes[:start]
+        runs, current = [], [0]
+        for i in range(1, n):
+            if classes[i] == classes[current[-1]]:
+                current.append(i)
+            else:
+                runs.append(current)
+                current = [i]
+        runs.append(current)
+        for run in runs:
+            if classes[run[0]] == 0:
+                continue
+            # The run with the vertex either side of it, which its other half shares.
+            idx = [(run[0] - 1) % n] + run + [(run[-1] + 1) % n]
+            part = [ring[i] for i in idx]
+            if len(set(part)) >= 3:
+                cap(part)
+                made += 1
+    if os.environ.get("FIGURE_DEBUG"):
+        left = [e for e in bm.edges if e.is_boundary]
+        log(f"debug: {len(left)} open edges left after capping, at heights {sorted(round(e.verts[0].co.z, 2) for e in left)[:: max(1, len(left) // 12)]}")
+    bm.verts.index_update()
+    out = np.array([vertex_class(v) for v in bm.verts], dtype=np.int8)
+    bm.faces.layers.int.remove(tag)
+    bm.to_mesh(gen.data)
+    bm.free()
+    gen.data.update()
+    log(f"split {len(seam)} edges where an arm touches the body; capped {made} openings ({slits} slits closed side by side)")
+    return out
+
+
+def hair_to_head(gen, base_back, f, h, log):
+    """Hair that hangs behind the neck belongs to the head: weighted to the neck, it stays put while the head turns and tears."""
+    names = [g.name for g in gen.vertex_groups]
+    w = F.weights(gen, names)
+    co = F.coords(gen)
+    cx = f["crotch"][0]
+    zs, back = base_back
+    half = abs(f["head_p"][0] - f["head_n"][0]) / 2 if "head_p" in f else 0.08 * h
+    shoulder = min(f.get("shoulder_n", (0, 0.8 * h))[1], f.get("shoulder_p", (0, 0.8 * h))[1])
+    behind = co[:, 1] - np.interp(co[:, 2], zs, back)
+    amount = F.smoothstep(0.008, 0.025, behind) * (np.abs(co[:, 0] - cx) < 0.9 * half) * F.smoothstep(shoulder, shoulder + 0.03 * h, co[:, 2])
+    head = names.index("Head")
+    w = w * (1 - amount[:, None])
+    w[:, head] += amount
+    write_weights(gen, w, names)
+    log(f"hair behind the neck: {int((amount > 0.5).sum())} vertices moved onto the head")
+
+
+def neck_back(body, f, h):
+    """The bent base body's back of the neck, by height: where the skin is, behind which anything is hair."""
+    co = F.coords(body)
+    cx = f["crotch"][0]
+    zs = np.linspace(0.75 * h, 0.95 * h, 40)
+    out = []
+    for z in zs:
+        band = (np.abs(co[:, 2] - z) < 0.006 * h) & (np.abs(co[:, 0] - cx) < 0.04 * h)
+        out.append(co[band, 1].max() if band.any() else np.nan)
+    out = np.array(out)
+    good = ~np.isnan(out)
+    return zs, np.interp(zs, zs[good], out[good])
+
+
 def skin_material(name, image_path, roughness):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
@@ -480,6 +914,21 @@ def fix_material(gen):
         mat.name = "Skin"
 
 
+def repaint(gen, cfg, args, f, h, log, contact=None):
+    """The photograph onto the face and chest, the unseen skin evened (retexture.py), written back into the material."""
+    import retexture as R
+
+    photo = args.photo or os.path.join(os.path.dirname(args.glb), f"{cfg['id']}-fullbody-rgba.png")
+    node = next(n for n in gen.material_slots[0].material.node_tree.nodes if n.type == "TEX_IMAGE" and n.image)
+    source = os.path.join(args.work, f"{cfg['id']}-generated-texture.png")
+    node.image.save(filepath=source)
+    names = [g.name for g in gen.vertex_groups]
+    out = os.path.join(args.work, f"{cfg['id']}-texture.png")
+    R.retexture(gen, source, out, photo, F.weights(gen, names), names, f, h, cfg, log, contact=contact)
+    node.image = bpy.data.images.load(out)
+    node.image.name = f"{cfg['id']}-skin"
+
+
 def dress(cfg, args, arm, gen, log):
     parts = []
     covered = []
@@ -488,7 +937,7 @@ def dress(cfg, args, arm, gen, log):
         parts.append(shorts)
         covered.append(under)
     if args.gloves:
-        gloves, under = K.make_gloves(cfg, arm, gen)
+        gloves, under = K.make_gloves(cfg, arm, gen, closed=True)
         parts.append(gloves)
         covered.append(under)
     if not parts:
@@ -541,12 +990,15 @@ def main():
     for poly in gen.data.polygons:
         poly.use_smooth = True
     budget = args.tris - (2500 if args.gloves else 0) - (3000 if args.shorts else 0)
+    if args.subdivide:
+        subdivide(gen, log)
     decimate(gen, budget, log)
 
     # Fit the base to the generated figure: arms first, then the silhouette.
     sil_gen = Silhouette(gen, h)
-    f_gen = silhouette_features(sil_gen, log, "generated")
-    degrees = args.arms if args.arms is not None else (arm_angle(f_gen) or 70.0)
+    f_gen = mirror_missing(silhouette_features(sil_gen, log, "generated"), log, "generated")
+    # Measured on the generated figure, but held to 72: lower and the base's own arms touch its hips, lose their silhouette points, and the fit has nothing to pin them by.
+    degrees = args.arms if args.arms is not None else min(arm_angle(f_gen) or 70.0, 72.0)
     log(f"lowering the base arms {degrees:.0f} degrees from the T-pose")
     activate(arm)
     F.rest_in_a_pose(arm, [body], body, degrees)
@@ -581,8 +1033,15 @@ def main():
     fit_picture(os.path.join(args.work, f"{cfg['id']}-fit-after.png"), sil_after, sil_gen, silhouette_features(sil_after, log, "base, bent"), f_gen)
 
     transfer_weights(body, gen, arm, log)
+    back = neck_back(body, f_gen, h)
     bpy.data.objects.remove(body)
+    contact = separate_arms(gen, arm, sil_gen, f_gen, h, log)
+    tune = cfg.get("generated", {})
+    if tune.get("hair_down"):
+        hair_to_head(gen, back, f_gen, h, log)
     fix_material(gen)
+    if args.photo != "none":
+        repaint(gen, cfg, args, f_gen, h, log, contact)
     if args.stage == "fit":
         bpy.ops.wm.save_as_mainfile(filepath=os.path.join(args.work, f"{cfg['id']}-fit.blend"))
         log(f"fit written to {args.work}; rerun without --stage fit to finish")

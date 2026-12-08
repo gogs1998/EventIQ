@@ -152,7 +152,7 @@ def make_shorts(cfg, arm, body):
     return shell(body, "Shorts", chosen, offset, uv_of, snap)
 
 
-def make_gloves(cfg, arm, body):
+def make_gloves(cfg, arm, body, closed=False):
     names = F.bone_order(arm)
     w = F.weights(body, names)
     co = F.coords(body)
@@ -179,6 +179,9 @@ def make_gloves(cfg, arm, body):
         cuff = (fore > 0.2) & (reach > -0.055 * k) & (np.linalg.norm(co - wrist, axis=1) < 0.12 * k)
         # Open-fingered: the pad stops at the middle of the first knuckle.
         limit = (tip - wrist) @ forward - 0.012 * k
+        if closed:
+            # A generated hand is a mitten with no fingers to leave out: the pad covers all of it, or its open end shows the inside.
+            limit = float(reach[hand + first > 0.5].max()) + 0.005 if (hand + first > 0.5).any() else limit
         mine = ((hand + first > 0.5) & (reach < limit)) | cuff
         chosen |= mine
         back = np.clip(no @ dorsal, 0, 1)
