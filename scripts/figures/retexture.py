@@ -191,7 +191,9 @@ def project_photo(texture, atlas, P, N, front, photo, f, h, log, strength=1.0):
     trust = F.smoothstep(0.75, 0.99, F.blur(alpha, 12) * (alpha > 0.9))
     colour = F.sample(photo[..., :3], uv[:, 0], uv[:, 1])
     t = F.sample(trust[..., None], uv[:, 0], uv[:, 1])[:, 0]
-    facing = F.smoothstep(0.2, 0.62, -nor[:, 1])
+    # On the head the photograph is trusted further round: the generated nose and cheekbones are not quite where the
+    # photograph's are, and a face that falls back to the generator's grey down the side of the nose reads as a mask.
+    facing = F.smoothstep(0.2, 0.62, -nor[:, 1]) * (1 - k[:, 0]) + F.smoothstep(0.02, 0.4, -nor[:, 1]) * k[:, 0]
     seen = front.visible(pos).astype(np.float64)
     # The photograph is the real one above the waistband; below it, the legs were painted for the generator.
     band = f.get("waist_n", (0, 0.6 * h))[1] - 0.02 * h
